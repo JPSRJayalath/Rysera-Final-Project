@@ -1,0 +1,26 @@
+# Intelligent Form & Invoice Auditor — localhost dependencies
+streamlit>=1.41.0
+opencv-python-headless>=4.9.0
+Pillow>=10.0.0
+pandas>=2.0.0
+openpyxl>=3.1.0
+numpy>=1.26.0
+scikit-learn>=1.4.0
+requests>=2.31.0
+
+# OCR / Handwriting (local, on-device; Surya OCR handles all languages)
+safetensors>=0.4
+
+# Surya OCR — multilingual (English, Tamil, Sinhala, 90+ languages).
+surya-ocr==0.24.1
+
+pywebview>=5.0.0
+
+# Hugging Face offline dataset downloads
+huggingface_hub>=1.5,<2
+datasets>=4,<6
+
+# PDF rendering (first-page fallback for uploaded PDFs)
+pymupdf>=1.23.0
+
+# Camera (OpenCV already included above)

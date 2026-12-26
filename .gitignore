@@ -1,0 +1,43 @@
+# Local datasets, databases and generated training examples
+/data/
+/New-Data/
+/uploads/
+/models/
+/proposal/
+
+# Python environments and caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+token.txt
+.streamlit/secrets.toml
+.vscode/
+.idea/
+
+# Generated files and model weights
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+*.pkl
+
+# Operating system files
+.DS_Store
+Thumbs.db

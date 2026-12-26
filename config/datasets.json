@@ -1,0 +1,129 @@
+{
+  "title": "Rysera — Dataset References",
+  "description": "Curated dataset URLs for future neural network training / evaluation. Drop files into data/raw/ and reference these URLs when adding dataset cards.",
+  "categories": {
+    "text_only": {
+      "description": "Text corpora (no images) — useful for language modeling / pretraining.",
+      "datasets": [
+        {
+          "name": "FineWeb",
+          "url": "https://huggingface.co/datasets/HuggingFaceFW/fineweb",
+          "notes": "Filtered web crawl corpus (English)."
+        },
+        {
+          "name": "IndicNLP Corpora",
+          "url": "https://indicnlp.ai4bharat.org/corpora/",
+          "notes": "Indian language corpora."
+        },
+        {
+          "name": "IndicCorpV2",
+          "url": "https://huggingface.co/datasets/ai4bharat/IndicCorpV2",
+          "notes": "Large-scale Indian language text corpus."
+        },
+        {
+          "name": "Samanantar",
+          "url": "https://ai4bharat.iitm.ac.in//samanantar/",
+          "notes": "Multilingual parallel corpus for Indian languages."
+        },
+        {
+          "name": "Sinhala 1.5B Corpus",
+          "url": "https://huggingface.co/datasets/sinhala-nlp/sinhala-1.5B-corpus",
+          "notes": "Sinhala language text corpus."
+        },
+        {
+          "name": "UoM Datasets (RTU Thaya)",
+          "url": "https://rtuthaya.staff.uom.lk/datasets/",
+          "notes": "University of Moratuwa hosted datasets."
+        }
+      ]
+    },
+    "text_recognition_images": {
+      "description": "Image-based text recognition / OCR datasets (invoice, form, handwriting, scene text).",
+      "datasets": [
+        {
+          "name": "Zenodo 8261508",
+          "url": "https://zenodo.org/records/8261508",
+          "notes": "OCR-related dataset."
+        },
+        {
+          "name": "ICDAR 2019 SROIE",
+          "url": "https://huggingface.co/datasets/jsdnrs/ICDAR2019-SROIE",
+          "notes": "Scanned Receipts OCR and Information Extraction."
+        },
+        {
+          "name": "CORD (Consolidated Receipt Dataset)",
+          "url": "https://github.com/clovaai/cord",
+          "notes": "Receipt understanding dataset (Clova AI)."
+        },
+        {
+          "name": "IAM Handwriting Database",
+          "url": "https://fki.tic.heia-fr.ch/databases/download-the-iam-handwriting-database",
+          "notes": "English handwriting text lines."
+        },
+        {
+          "name": "IIIT-IL OCR Dataset 22",
+          "url": "https://ilocr.iiit.ac.in/dataset/22/",
+          "notes": "Indian language OCR dataset."
+        },
+        {
+          "name": "SriDoc Datasets",
+          "url": "https://github.com/SriDoc/datasets",
+          "notes": "Sri Lankan document datasets."
+        },
+        {
+          "name": "USODi / TDocRMIL",
+          "url": "https://cvit.iiit.ac.in/usodi/tdocrmil.php",
+          "notes": "Document recognition / multilingual (CVIT IIIT)."
+        },
+        {
+          "name": "IIIT-IL OCR Dataset 67",
+          "url": "https://ilocr.iiit.ac.in/dataset/67/",
+          "notes": "Indian language OCR dataset."
+        },
+        {
+          "name": "Tamil Synthetic OCR",
+          "url": "https://huggingface.co/datasets/Nevidu/tamil_synthetic_ocr",
+          "notes": "Synthetic Tamil OCR data."
+        },
+        {
+          "name": "Transfer Learning for Scene Text Recognition (Indian Languages)",
+          "url": "https://cvit.iiit.ac.in/research/projects/cvit-projects/transfer-learning-for-scene-text-recognition-in-indian-languages",
+          "notes": "CVIT IIIT scene text recognition project."
+        },
+        {
+          "name": "Sinhala OCR Dataset",
+          "url": "https://github.com/MaheeshaSewmini/Sinhala-OCR-Dataset",
+          "notes": "Sinhala OCR dataset."
+        },
+        {
+          "name": "Paper: 2606.29378",
+          "url": "https://huggingface.co/papers/2606.29378",
+          "notes": "Related research paper."
+        },
+        {
+          "name": "Zenodo 6371710",
+          "url": "https://zenodo.org/records/6371710",
+          "notes": "OCR-related dataset."
+        },
+        {
+          "name": "FUNSD",
+          "url": "https://guillaumejaume.github.io/FUNSD/",
+          "notes": "Form Understanding in Noisy Scanned Documents."
+        },
+        {
+          "name": "DocVQA",
+          "url": "https://site.docvqa.org/datasets/docvqa",
+          "notes": "Document Visual Question Answering."
+        }
+      ]
+    }
+  },
+  "how_to_add_later": [
+    "1. Download dataset files from the URLs above.",
+    "2. Place document images/PDFs into data/raw/.",
+    "3. Open the app → 'Datasets (Neural Net)' tab → 'Refresh scan of data/raw/'.",
+    "4. For ground truth, open each item expander and paste expected field values as JSON.",
+    "5. Select items → 'Move selected → Test set' to build your held-out evaluation set.",
+    "6. When ready to train (EasyOCR / TrOCR / LayoutLM / LoRA), read items via src/datasets.py: dataset_manager.list_items() and dataset_manager.get_ground_truth(item_id)."
+  ]
+}
