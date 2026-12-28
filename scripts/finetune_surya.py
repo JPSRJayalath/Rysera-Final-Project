@@ -9,6 +9,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+from datetime import datetime
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.surya_finetune import BASE_MODEL, encode_example
@@ -17,7 +18,10 @@ from src.surya_finetune import BASE_MODEL, encode_example
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, nargs="+", default=[Path("data/self_learning/blocks")])
-    parser.add_argument("--output", type=Path, default=Path("data/models/surya_adapter"))
+    parser.add_argument("--output", type=Path, default=None,
+                        help="New output directory (default: a timestamped directory under data/models)")
+    parser.add_argument("--init-adapter", type=Path, default=None,
+                        help="Initialize LoRA weights from an existing adapter for further training")
     parser.add_argument("--base-model", default=BASE_MODEL)
     parser.add_argument("--epochs", type=float, default=2)
     parser.add_argument("--learning-rate", type=float, default=1e-4)
@@ -31,35 +35,58 @@ def main():
                         help="Skip longer transcriptions; 0 disables filtering")
     parser.add_argument("--dtype", choices=["auto", "float32", "float16", "bfloat16"], default="auto")
     args = parser.parse_args()
+    if args.output is None:
+        args.output = Path("data/models") / ("surya_run_" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
+    if (args.output / "adapter_model.safetensors").exists() and not args.resume:
+        parser.error("Output already contains an adapter. Choose a new --output directory.")
+    if args.init_adapter and args.resume:
+        parser.error("Use either --init-adapter or --resume, not both.")
+    if args.epochs <= 0 or args.learning_rate <= 0:
+        parser.error("Epochs and learning rate must be positive.")
     if args.max_image_side < 28 or args.max_text_chars < 0:
         parser.error("Use an image side of at least 28 and a nonnegative text limit.")
 
     records = []
     for root in args.data:
+        if not root.is_dir():
+            parser.error(f"Dataset directory does not exist: {root}")
         for path in sorted(root.rglob("*.json")):
-            item = json.loads(path.read_text(encoding="utf-8"))
-            if item.get("reviewed") and item.get("text") and item.get("image") and (path.parent / item["image"]).is_file():
+            try:
+                item = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                print(f"Skipping unreadable metadata {path}: {exc}")
+                continue
+            if not isinstance(item, dict):
+                continue
+            if (item.get("reviewed") and isinstance(item.get("text"), str) and item["text"].strip()
+                    and isinstance(item.get("image"), str) and item.get("document_id")
+                    and (path.parent / item["image"]).is_file()):
                 item["_root"] = str(path.parent)
+                item["document_id"] = str(item["document_id"])
                 records.append(item)
     if args.max_text_chars:
         before = len(records)
         records = [r for r in records if len(r["text"]) <= args.max_text_chars]
         print(f"Skipped {before - len(records)} long transcriptions")
-    available = [r for r in records if r.get("split") not in {"test", "validation"}]
-    groups = {r["document_id"] for r in available}
-    if len(groups) < 2:
-        parser.error("At least two distinct training source groups are needed.")
-    ranked = sorted(groups, key=lambda g: hashlib.sha256(g.encode()).hexdigest())
-    validation_groups = set(ranked[:max(1, len(ranked) // 5)])
-    train = [r for r in available if r["document_id"] not in validation_groups]
-    validation = [r for r in available if r["document_id"] in validation_groups]
-    validation.extend(r for r in records if r.get("split") == "validation")
-    test = [r for r in records if r.get("split") == "test"]
+    # Keep source groups out of training if they occur in a held-out split.
+    test_groups = {r["document_id"] for r in records if r.get("split") == "test"}
+    val_groups = {r["document_id"] for r in records if r.get("split") == "validation"} - test_groups
+    remaining = [r for r in records if r["document_id"] not in test_groups | val_groups]
+    unsplit_groups = {r["document_id"] for r in remaining if r.get("split") not in {"train"}}
+    candidates = unsplit_groups or (set() if val_groups else {r["document_id"] for r in remaining})
+    ranked = sorted(candidates, key=lambda g: hashlib.sha256(g.encode()).hexdigest())
+    if ranked and (val_groups or len({r["document_id"] for r in remaining}) >= 2):
+        val_groups.update(ranked[:max(1, len(ranked) // 5)])
+    train = [r for r in records if r["document_id"] not in test_groups | val_groups]
+    validation = [r for r in records if r["document_id"] in val_groups]
+    test = [r for r in records if r["document_id"] in test_groups]
+    if not train or not validation:
+        parser.error("Training and validation need distinct source groups with reviewed image/text pairs.")
     print(f"Training blocks {len(train)}, validation blocks {len(validation)}, held out test blocks {len(test)}")
 
     from PIL import Image
     import torch
-    from peft import LoraConfig, get_peft_model
+    from peft import LoraConfig, PeftModel, get_peft_model
     from transformers import AutoModelForImageTextToText, AutoProcessor, Trainer, TrainingArguments
 
     processor = AutoProcessor.from_pretrained(args.base_model)
@@ -68,10 +95,13 @@ def main():
     if dtype == "auto":
         dtype = "float16" if mps else ("bfloat16" if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else "float32")
     model = AutoModelForImageTextToText.from_pretrained(args.base_model, dtype=getattr(torch, dtype))
-    model = get_peft_model(model, LoraConfig(
-        r=8, lora_alpha=16, lora_dropout=0.05,
-        target_modules=["q_proj", "v_proj"], task_type="CAUSAL_LM",
-    ))
+    if args.init_adapter:
+        model = PeftModel.from_pretrained(model, str(args.init_adapter), is_trainable=True)
+    else:
+        model = get_peft_model(model, LoraConfig(
+            r=8, lora_alpha=16, lora_dropout=0.05,
+            target_modules=["q_proj", "v_proj"], task_type="CAUSAL_LM",
+        ))
     model.config.use_cache = False
 
     def collate(items):
@@ -112,11 +142,12 @@ def main():
     trainer = SparseLossTrainer(model=model, args=settings, train_dataset=train,
                       eval_dataset=validation, data_collator=collate)
     trainer.train(resume_from_checkpoint=args.resume)
+    args.output.mkdir(parents=True, exist_ok=True)
+    model.save_pretrained(args.output)
+    print(f"Saved adapter to {args.output}. Evaluating...")
     metrics = trainer.evaluate()
     if test:
         metrics.update(trainer.evaluate(eval_dataset=test, metric_key_prefix="test"))
-    args.output.mkdir(parents=True, exist_ok=True)
-    model.save_pretrained(args.output)
     (args.output / "evaluation.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
     print(f"Saved adapter to {args.output}. Validation metrics: {metrics}")
 

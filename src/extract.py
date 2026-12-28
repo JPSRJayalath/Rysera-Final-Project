@@ -25,6 +25,7 @@ class OCRResult:
     text: str
     confidence: Optional[float]
     boxes: list  # list of (bbox, text, conf)
+    page_texts: list[str] | None = None
 
 
 class OCREngine:
@@ -115,6 +116,42 @@ class OCREngine:
         return apply_corrections(fields)
 
 
+def extract_pages(engine: OCREngine, images: list[np.ndarray]) -> OCRResult:
+    """Extract a document page by page, preserving page labels and block locations."""
+    if not images:
+        raise ValueError("At least one page image is required for OCR.")
+    if len(images) == 1:
+        result = engine.extract(images[0])
+        return OCRResult(
+            text=result.text,
+            confidence=result.confidence,
+            boxes=result.boxes,
+            page_texts=[result.text],
+        )
+
+    page_results = [engine.extract(image) for image in images]
+    text = "\n\n".join(
+        f"--- Page {page_number} ---\n{result.text}"
+        for page_number, result in enumerate(page_results, start=1)
+    )
+    confidences = [
+        result.confidence
+        for result in page_results
+        if result.confidence is not None
+    ]
+    boxes = [
+        {**box, "page_index": page_index}
+        for page_index, result in enumerate(page_results)
+        for box in result.boxes
+    ]
+    return OCRResult(
+        text=text,
+        confidence=sum(confidences) / len(confidences) if confidences else None,
+        boxes=boxes,
+        page_texts=[result.text for result in page_results],
+    )
+
+
 # Field keys the app expects
 FIELD_KEYS = [
     "vendor",
@@ -139,7 +176,12 @@ def parse_fields_from_text(text: str) -> dict[str, str]:
     if not text:
         return fields
 
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    lines = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip()
+        and not re.fullmatch(r"--- Page \d+ ---", line.strip(), re.IGNORECASE)
+    ]
     joined = " ".join(lines)
 
     # --- Date ---

@@ -1,6 +1,5 @@
 # Local datasets, databases and generated training examples
 /data/
-/New-Data/
 /uploads/
 /models/
 /proposal/
@@ -41,3 +40,5 @@ token.txt
 # Operating system files
 .DS_Store
 Thumbs.db
+
+.gitignore

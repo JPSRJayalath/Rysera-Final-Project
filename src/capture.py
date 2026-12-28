@@ -37,33 +37,56 @@ def save_uploaded_file(uploaded) -> str:
     return str(dest)
 
 
-def load_image(path: str) -> np.ndarray:
-    """Load an image from disk as BGR numpy array. Supports JPG/PNG and PDF (first page)."""
+def load_document_pages(path: str, dpi: int = 300) -> list[np.ndarray]:
+    """Load an image or render every PDF page as a BGR numpy array."""
     img = cv2.imread(path)
     if img is not None:
-        return img
-    # Fallback: try rendering PDF first page
+        return [img]
+    if Path(path).suffix.lower() != ".pdf":
+        raise FileNotFoundError(f"Could not load image: {path}")
+    if dpi <= 0:
+        raise ValueError("PDF render DPI must be greater than zero.")
+
     try:
         import fitz  # PyMuPDF
-
         doc = fitz.open(path)
-        page = doc[0]
-        pix = page.get_pixmap(matrix=fitz.Matrix(300 / 72, 300 / 72), alpha=False)  # 300 dpi
-        img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
-            pix.height, pix.width, pix.n
-        )
-        if pix.n == 4:
-            img = cv2.cvtColor(img, cv2.COLOR_RGBA2BGR)
-        else:
-            img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
-        doc.close()
-        return img
     except ImportError:
         raise FileNotFoundError(
             f"Could not load image: {path}. PDF support requires 'pymupdf'."
         )
     except Exception as exc:  # pragma: no cover
-        raise FileNotFoundError(f"Could not load file: {path} ({exc})")
+        raise FileNotFoundError(f"Could not load PDF: {path} ({exc})") from exc
+
+    try:
+        if doc.page_count == 0:
+            raise ValueError("The PDF contains no pages.")
+        scale = dpi / 72
+        matrix = fitz.Matrix(scale, scale)
+        pages: list[np.ndarray] = []
+        for page in doc:
+            pix = page.get_pixmap(matrix=matrix, alpha=False)
+            img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
+                pix.height, pix.width, pix.n
+            )
+            if pix.n == 4:
+                img = cv2.cvtColor(img, cv2.COLOR_RGBA2BGR)
+            elif pix.n == 3:
+                img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+            elif pix.n == 1:
+                img = cv2.cvtColor(img[:, :, 0], cv2.COLOR_GRAY2BGR)
+            else:
+                raise ValueError(f"Unsupported PDF pixel format with {pix.n} channels.")
+            pages.append(img)
+        return pages
+    except Exception as exc:
+        raise FileNotFoundError(f"Could not render PDF: {path} ({exc})") from exc
+    finally:
+        doc.close()
+
+
+def load_image(path: str) -> np.ndarray:
+    """Load an image from disk, or the first page of a PDF, as BGR."""
+    return load_document_pages(path)[0]
 
 
 def enhance_image(img: np.ndarray) -> np.ndarray:

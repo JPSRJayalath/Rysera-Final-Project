@@ -14,7 +14,7 @@ from openpyxl import load_workbook
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, default=Path("New-Data/Sinhala_OCR_Dataset"))
+    parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=Path("data/self_learning/sinhala"))
     parser.add_argument("--include-augmented", action="store_true")
     args = parser.parse_args()

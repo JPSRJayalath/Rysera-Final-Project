@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from src.extract import OCREngine
+from src.extract import OCRResult, OCREngine, extract_pages
 
 
 class MockSuryaResult:
@@ -38,6 +38,30 @@ class ScriptOCRTests(unittest.TestCase):
         self.assertEqual(result.text, "Invoice #12345\nTotal: $100.00")
         self.assertAlmostEqual(result.confidence, 0.92)
         self.assertEqual(engine.last_engine, "Surya OCR")
+
+    def test_extracts_and_labels_every_document_page(self) -> None:
+        engine = SimpleNamespace(
+            extract=Mock(side_effect=[
+                OCRResult("First page text", 0.8, []),
+                OCRResult("Second page text", 0.6, []),
+            ])
+        )
+
+        result = extract_pages(
+            engine,
+            [
+                np.zeros((100, 200, 3), dtype=np.uint8),
+                np.ones((100, 200, 3), dtype=np.uint8),
+            ],
+        )
+
+        self.assertEqual(
+            result.text,
+            "--- Page 1 ---\nFirst page text\n\n--- Page 2 ---\nSecond page text",
+        )
+        self.assertEqual(result.page_texts, ["First page text", "Second page text"])
+        self.assertAlmostEqual(result.confidence, 0.7)
+        self.assertEqual(engine.extract.call_count, 2)
 
     def test_empty_text_returns_empty_result(self) -> None:
         surya_result = MockSuryaResult("", 0.0)
@@ -83,6 +107,20 @@ class ScriptOCRTests(unittest.TestCase):
         # Fallback finds "Subtotal: $85.00" first (since "subtotal" contains "total")
         # Main regex can't match due to "$" sign
         self.assertEqual(fields["total"], "85.00")
+
+    def test_parse_fields_ignores_multi_page_separators(self) -> None:
+        from src.extract import parse_fields_from_text
+
+        fields = parse_fields_from_text(
+            "--- Page 1 ---\n"
+            "Acme Corporation\n"
+            "Invoice #INV-1\n"
+            "--- Page 2 ---\n"
+            "Total: 100.00"
+        )
+
+        self.assertEqual(fields["vendor"], "Acme Corporation")
+        self.assertEqual(fields["invoice_number"], "INV-1")
 
     def test_auto_correct_fields_leaves_values_unchanged(self) -> None:
         engine = OCREngine(lang_list=["en"])

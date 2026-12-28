@@ -14,11 +14,16 @@ from __future__ import annotations
 
 import atexit
 import os
+import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+from typing import TextIO
+
+from src.auth import clear_session
 
 try:
     import webview  # type: ignore
@@ -29,6 +34,10 @@ except ImportError as exc:  # pragma: no cover
 PROJECT_ROOT = Path(__file__).resolve().parent
 APP_ENTRY = PROJECT_ROOT / "app.py"
 LOG_FILE = PROJECT_ROOT / "streamlit_desktop.log"
+
+
+def _is_posix_platform() -> bool:
+    return os.name == "posix"
 
 
 def find_free_port() -> int:
@@ -54,8 +63,19 @@ def wait_for_server(url: str, timeout: float = 30.0) -> bool:
     return False
 
 
-def start_streamlit(port: int) -> tuple[subprocess.Popen, object]:
-    """Launch Streamlit on the given port as a background process."""
+def _forward_streamlit_output(stream: TextIO, log: TextIO) -> None:
+    """Mirror Streamlit output to the launch terminal and desktop log."""
+    with stream:
+        for line in stream:
+            log.write(line)
+            log.flush()
+            if sys.stdout is not None:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+
+
+def start_streamlit(port: int) -> tuple[subprocess.Popen, TextIO, threading.Thread]:
+    """Launch Streamlit and forward its output to the launch terminal."""
     env = os.environ.copy()
     env["STREAMLIT_SERVER_HEADLESS"] = "true"
     env["STREAMLIT_SERVER_PORT"] = str(port)
@@ -64,7 +84,7 @@ def start_streamlit(port: int) -> tuple[subprocess.Popen, object]:
     env["STREAMLIT_BROWSER_GATHER_USAGE_STATS"] = "false"
     env["STREAMLIT_SERVER_ADDRESS"] = "127.0.0.1"
 
-    log = open(LOG_FILE, "w", encoding="utf-8")
+    log = LOG_FILE.open("w", encoding="utf-8")
     proc = subprocess.Popen(
         [
             sys.executable,
@@ -81,42 +101,91 @@ def start_streamlit(port: int) -> tuple[subprocess.Popen, object]:
             "--browser.gatherUsageStats",
             "false",
         ],
-        stdout=log,
-        stderr=log,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=_is_posix_platform(),
         cwd=str(PROJECT_ROOT),
         env=env,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
     )
-    return proc, log
-
-
-def stop_streamlit(proc: subprocess.Popen, log) -> None:
-    """Terminate the Streamlit process cleanly."""
-    if proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-    try:
+    if proc.stdout is None:
         log.close()
-    except Exception:
-        pass
+        proc.terminate()
+        raise RuntimeError("Could not capture Streamlit output.")
+    output_thread = threading.Thread(
+        target=_forward_streamlit_output,
+        args=(proc.stdout, log),
+        daemon=True,
+    )
+    output_thread.start()
+    return proc, log, output_thread
+
+
+def stop_streamlit(
+    proc: subprocess.Popen,
+    log: TextIO,
+    output_thread: threading.Thread,
+) -> None:
+    """Terminate the Streamlit process cleanly."""
+    if _is_posix_platform():
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    elif proc.poll() is None:
+        proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        if _is_posix_platform():
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        else:
+            proc.kill()
+        proc.wait()
+    output_thread.join()
+    log.close()
+
+
+def configure_macos_camera_access() -> None:
+    """Provide the macOS privacy usage description for WKWebView camera access."""
+    if sys.platform != "darwin":
+        return
+
+    from Foundation import NSBundle
+
+    bundle = NSBundle.mainBundle()
+    info = bundle.localizedInfoDictionary() or bundle.infoDictionary()
+    if info is None:
+        raise RuntimeError("Could not configure the macOS camera usage description.")
+    info["NSCameraUsageDescription"] = (
+        "Rysera uses the camera only when you choose Camera capture."
+    )
 
 
 def main() -> None:
+    clear_session()
+    atexit.register(clear_session)
+    configure_macos_camera_access()
+
     port = find_free_port()
     url = f"http://127.0.0.1:{port}"
 
     print(f"[Rysera] Starting Streamlit on port {port} ...")
-    proc, log = start_streamlit(port)
+    proc, log, output_thread = start_streamlit(port)
 
     # Make sure Streamlit is killed when this script exits
-    atexit.register(stop_streamlit, proc, log)
+    atexit.register(stop_streamlit, proc, log, output_thread)
 
     # Wait for Streamlit to be ready
     if not wait_for_server(url, timeout=45.0):
         print("[Rysera] ERROR: Streamlit did not start in time. Check streamlit_desktop.log")
-        stop_streamlit(proc, log)
+        stop_streamlit(proc, log, output_thread)
         sys.exit(1)
 
     print(f"[Rysera] Streamlit ready. Opening desktop window ...")
@@ -130,10 +199,12 @@ def main() -> None:
         min_size=(900, 600),
         resizable=True,
     )
-    webview.start()
+    try:
+        webview.start()
+    finally:
+        clear_session()
+        stop_streamlit(proc, log, output_thread)
 
-    # Window closed — shut down Streamlit
-    stop_streamlit(proc, log)
     print("[Rysera] Desktop app closed.")
 
 
