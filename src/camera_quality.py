@@ -138,7 +138,7 @@ def draw_document_guide(frame: np.ndarray, assessment: FrameAssessment) -> np.nd
     return result
 
 
-def encode_jpeg(frame: np.ndarray, quality: int = 90) -> bytes:
+def encode_jpeg(frame: np.ndarray, quality: int = 98) -> bytes:
     """Encode a BGR camera frame as JPEG bytes."""
     success, encoded = cv2.imencode(
         ".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality]

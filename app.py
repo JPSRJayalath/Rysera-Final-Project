@@ -15,7 +15,10 @@ from collections import Counter
 from pathlib import Path
 
 import numpy as np
+import cv2
+import requests
 import streamlit as st
+import streamlit.components.v1 as components
 
 # Local modules
 from src.capture import (
@@ -42,7 +45,14 @@ from src.database import (
     update_field,
 )
 from src.export import to_csv, to_excel, to_json
-from src.extract import FIELD_KEYS, OCREngine, extract_pages, parse_fields_from_text
+from src.extract import (
+    FIELD_KEYS,
+    OCREngine,
+    extract_pages,
+    parse_fields_from_text,
+)
+from src.invoice_understanding import parse_invoice_document
+from src.invoice_line_ai import extract_line_items
 from src.validate import run_all_validations
 from src.datasets import dataset_manager, SUPPORTED_EXTENSIONS
 from src.status import get_all_status, summary
@@ -50,6 +60,7 @@ from src.training_jobs import TrainingJobs, available_datasets, RUNS
 from src.self_learning import (
     save_training_pair, get_training_count, train_self_learning, save_reviewed_block,
 )
+from src.qr_barcode import detect_qr_barcode
 from src.auth import (
     authenticate,
     clear_session,
@@ -62,8 +73,11 @@ from src.auth import (
 from src.admin_pages import render_admin_page, render_admin_login
 from src.camera_component import camera_input
 from src.camera_quality import assess_document_frame, draw_document_guide, encode_jpeg
+from src.camera_preview import PREVIEW_SIZES, preview_width, rotate_preview
+from src.http_camera import DEFAULT_HTTP_CAMERA_URL, HttpCameraStream
 from src.scrcpy_camera import ScrcpyCamera
 from src.ui_components import button_selector
+from src.database import save_line_items, get_line_items
 
 # Initialize auth system on startup
 init_admin()
@@ -104,6 +118,7 @@ DB_FILES = {
     "Invoices": DATA_DIR / "invoce.db",
     "Forms": DATA_DIR / "forms.db",
     "Scans": DATA_DIR / "scans.db",
+    "Bills": DATA_DIR / "bills.db",
     "Legacy archive": DATA_DIR / "auditor.db",
 }
 for path in DB_FILES.values():
@@ -140,6 +155,8 @@ if "file_path" not in st.session_state:
     st.session_state.file_path = None
 if "filename" not in st.session_state:
     st.session_state.filename = None
+if "line_items" not in st.session_state:
+    st.session_state.line_items = []
 
 # ---------------------------------------------------------------------------
 # Reviewed feedback is saved from the review screen.
@@ -212,14 +229,9 @@ def render_header() -> None:
 
 def _prepare_image_data(img_bgr, auto_enhance: bool):
     """Prepare one page for OCR without rendering it in the UI."""
-    ocr_source = img_bgr
-    img_bgr = resize_for_display(img_bgr, max_dim=2200)
     if auto_enhance:
         img_bgr = deskew(img_bgr)
-    if ocr_source.shape[:2] == img_bgr.shape[:2]:
-        ocr_source = img_bgr
-    elif auto_enhance:
-        ocr_source = deskew(ocr_source)
+    ocr_source = img_bgr
     if auto_enhance and not st.session_state.handwriting_mode:
         img_bgr = enhance_image(img_bgr)
     return img_bgr, ocr_source
@@ -231,8 +243,7 @@ def _prepare_image_for_ocr(img_bgr, auto_enhance: bool):
         img_bgr, ocr_source = _prepare_image_data(img_bgr, auto_enhance)
         st.session_state.prepared_ocr_source = ocr_source
         st.session_state.prepared_image = img_bgr
-        disp = resize_for_display(img_bgr)
-        st.image(to_pil(disp), caption="Prepared capture", width="stretch")
+        st.image(to_pil(img_bgr), caption="Prepared capture", width="stretch")
         return img_bgr
     except Exception as exc:  # pragma: no cover
         st.error(f"Failed to prepare image: {exc}")
@@ -264,7 +275,7 @@ def _display_staged_image(source_digest: str, auto_enhance: bool) -> None:
         st.session_state.prepared_handwriting = st.session_state.handwriting_mode
     else:
         st.image(
-            to_pil(resize_for_display(prepared)),
+            to_pil(prepared),
             caption="Prepared capture",
             width="stretch",
         )
@@ -302,38 +313,119 @@ def _stage_camera_capture(
 def _stop_phone_camera() -> None:
     camera = st.session_state.pop("scrcpy_camera", None)
     st.session_state.pop("_phone_clear_since", None)
+    st.session_state.pop("_phone_pending_frame", None)
     if camera is not None:
         camera.stop()
 
 
-def _finish_phone_capture(camera: ScrcpyCamera, frame: np.ndarray) -> None:
-    st.session_state["_phone_camera_capture"] = {
+def _stop_http_camera() -> None:
+    camera = st.session_state.pop("http_camera", None)
+    st.session_state.pop("_http_clear_since", None)
+    st.session_state.pop("_http_pending_frame", None)
+    if camera is not None:
+        camera.stop()
+
+
+def _finish_stream_capture(
+    camera: ScrcpyCamera | HttpCameraStream,
+    frame: np.ndarray,
+) -> None:
+    st.session_state["_stream_camera_capture"] = {
         "image": encode_jpeg(frame),
         "label": camera.camera_label,
     }
-    _stop_phone_camera()
+    if st.session_state.get("scrcpy_camera") is camera:
+        _stop_phone_camera()
+    elif st.session_state.get("http_camera") is camera:
+        _stop_http_camera()
+    else:
+        camera.stop()
     st.rerun(scope="app")
 
 
+def _scroll_to_stream_camera_preview(key_prefix: str) -> None:
+    preview_class = f"st-key-{key_prefix}-camera-preview"
+    components.html(
+        f"""
+        <script>
+          const preview = window.parent.document.querySelector(".{preview_class}");
+          if (preview) preview.scrollIntoView({{ behavior: "smooth", block: "center" }});
+        </script>
+        """,
+        height=0,
+    )
+
+
 @st.fragment(run_every=0.25)
-def _render_phone_camera_preview(
-    camera: ScrcpyCamera,
+def _render_stream_camera_preview(
+    camera: ScrcpyCamera | HttpCameraStream,
     auto_capture: bool,
+    key_prefix: str,
 ) -> None:
+    size = st.select_slider(
+        "Preview size", options=list(PREVIEW_SIZES), value="Medium",
+        key=f"{key_prefix}_preview_size",
+    )
+    rotation_key = f"{key_prefix}_preview_rotation"
+    st.session_state.setdefault(rotation_key, 0)
+    rotate_column, rotation_label = st.columns([1, 2])
+    with rotate_column:
+        if st.button("↺ Rotate 90° left", key=f"{key_prefix}_rotate"):
+            st.session_state[rotation_key] = (st.session_state[rotation_key] - 90) % 360
+    with rotation_label:
+        st.caption(f"Rotation: {(-st.session_state[rotation_key]) % 360}° counterclockwise")
     frame = camera.latest_frame()
     if frame is None:
         if camera.is_running:
-            st.info("Waiting for the phone camera. Approve any camera prompt on your phone.")
+            waiting_message = f"Waiting for {camera.camera_label}."
+            if isinstance(camera, ScrcpyCamera):
+                waiting_message += " Approve any camera prompt on your phone."
+            st.info(waiting_message)
         else:
             st.error(camera.error_message)
         return
 
+    frame = rotate_preview(frame, st.session_state[rotation_key])
+    pending_key = f"_{key_prefix}_pending_frame"
+    clear_key = f"_{key_prefix}_clear_since"
+    pending = st.session_state.get(pending_key)
     assessment = assess_document_frame(frame)
+    if pending is None:
+        now = time.monotonic()
+        if auto_capture and assessment.color == "green":
+            clear_since = st.session_state.setdefault(clear_key, now)
+            if now - clear_since >= 1.2:
+                pending = frame.copy()
+                st.session_state[pending_key] = pending
+                st.session_state.pop(clear_key, None)
+        else:
+            st.session_state.pop(clear_key, None)
+
+    if pending is None:
+        if st.button("📷 Capture photo", key=f"{key_prefix}_capture_photo"):
+            pending = frame.copy()
+            st.session_state[pending_key] = pending
+            st.session_state.pop(clear_key, None)
+    else:
+        use_column, retake_column = st.columns(2)
+        with use_column:
+            if st.button("✅ Use this image", key=f"{key_prefix}_use_photo", type="primary"):
+                _finish_stream_capture(camera, pending)
+        with retake_column:
+            if st.button("🔄 Retake", key=f"{key_prefix}_retake_photo"):
+                st.session_state.pop(pending_key, None)
+                st.session_state.pop(clear_key, None)
+                pending = None
+
+    if pending is not None:
+        st.caption("Captured photo · Review before continuing")
+        st.image(pending, channels="BGR", width=preview_width(pending, PREVIEW_SIZES[size]))
+        return
     guided_frame = draw_document_guide(frame, assessment)
     st.image(
-        resize_for_display(guided_frame, max_dim=640),
+        resize_for_display(guided_frame, max_dim=PREVIEW_SIZES[size]),
         channels="BGR",
-        width="stretch",
+        width=preview_width(frame, PREVIEW_SIZES[size]),
     )
     if assessment.color == "green":
         st.success(assessment.message)
@@ -342,31 +434,19 @@ def _render_phone_camera_preview(
     else:
         st.error(assessment.message)
 
-    if st.button("Capture photo", key="scrcpy_capture_photo"):
-        _finish_phone_capture(camera, frame)
-
-    now = time.monotonic()
-    if assessment.color == "green":
-        clear_since = st.session_state.setdefault("_phone_clear_since", now)
-        if auto_capture and now - clear_since >= 1.2:
-            _finish_phone_capture(camera, frame)
-    else:
-        st.session_state.pop("_phone_clear_since", None)
-
-
 def _render_phone_camera(
     auto_enhance: bool,
     camera_selection: str,
     orientation: int,
 ) -> None:
-    capture = st.session_state.pop("_phone_camera_capture", None)
+    capture = st.session_state.pop("_stream_camera_capture", None)
     if capture is not None:
         _stage_camera_capture(
             capture["image"],
             capture["label"],
             auto_enhance,
         )
-        st.session_state["_phone_capture_digest"] = st.session_state.document_digest
+        st.session_state["_stream_capture_digest"] = st.session_state.document_digest
 
     camera = st.session_state.get("scrcpy_camera")
     if camera is not None and (
@@ -391,6 +471,7 @@ def _render_phone_camera(
                 st.error(f"Could not start the phone camera: {exc}")
             else:
                 st.session_state["scrcpy_camera"] = camera
+                st.session_state["_phone_scroll_to_preview"] = True
                 st.rerun()
     else:
         st.caption(f"Phone camera source: {camera.camera_label}")
@@ -402,11 +483,68 @@ def _render_phone_camera(
             key="phone_auto_capture",
             help="Captures after the guide stays green and in focus for about one second.",
         )
-        _render_phone_camera_preview(camera, auto_capture)
+        with st.container(key="phone-camera-preview"):
+            _render_stream_camera_preview(camera, auto_capture, "phone")
+        if st.session_state.pop("_phone_scroll_to_preview", False):
+            _scroll_to_stream_camera_preview("phone")
 
-    if st.session_state.get("_phone_capture_digest"):
+    if st.session_state.get("_stream_capture_digest"):
         _display_staged_image(
-            st.session_state["_phone_capture_digest"],
+            st.session_state["_stream_capture_digest"],
+            auto_enhance,
+        )
+
+
+def _render_http_camera(auto_enhance: bool) -> None:
+    capture = st.session_state.pop("_stream_camera_capture", None)
+    if capture is not None:
+        _stage_camera_capture(
+            capture["image"],
+            capture["label"],
+            auto_enhance,
+        )
+        st.session_state["_stream_capture_digest"] = st.session_state.document_digest
+
+    camera = st.session_state.get("http_camera")
+    if camera is None:
+        st.caption(f"Live preview from {DEFAULT_HTTP_CAMERA_URL}")
+        if st.button("Connect HTTP camera stream", type="primary"):
+            try:
+                # Forward Android device port 8765 to localhost port 8765
+                # so the phone's HTTP camera stream is reachable here.
+                import subprocess as _subprocess
+
+                _subprocess.run(
+                    ["adb", "forward", "tcp:8765", "tcp:8765"],
+                    capture_output=True,
+                    timeout=10,
+                )
+                camera = HttpCameraStream()
+                camera.start()
+            except (OSError, RuntimeError, ValueError) as exc:
+                st.error(f"Could not start the HTTP camera stream: {exc}")
+            else:
+                st.session_state["http_camera"] = camera
+                st.session_state["_http_scroll_to_preview"] = True
+                st.rerun()
+    else:
+        st.caption(f"HTTP camera stream: {camera.url}")
+        if st.button("Stop HTTP camera stream"):
+            _stop_http_camera()
+            st.rerun()
+        auto_capture = st.toggle(
+            "Auto capture when the page is clear",
+            key="http_auto_capture",
+            help="Captures after the guide stays green and in focus for about one second.",
+        )
+        with st.container(key="http-camera-preview"):
+            _render_stream_camera_preview(camera, auto_capture, "http")
+        if st.session_state.pop("_http_scroll_to_preview", False):
+            _scroll_to_stream_camera_preview("http")
+
+    if st.session_state.get("_stream_capture_digest"):
+        _display_staged_image(
+            st.session_state["_stream_capture_digest"],
             auto_enhance,
         )
 
@@ -420,6 +558,8 @@ def _run_extraction(auto_enhance: bool) -> None:
     st.session_state.extracted_fields = {}
     st.session_state.extracted_text = ""
     st.session_state.validation_issues = []
+    st.session_state.line_items = []
+    st.session_state.pop("line_ai_notice", None)
     st.session_state.pop("fields_reviewed", None)
     st.session_state.pop("block_reviewed", None)
     with st.spinner("Running Surya OCR extraction..."):
@@ -482,6 +622,100 @@ def _run_extraction(auto_enhance: bool) -> None:
                 extracted_fields
             )
             st.session_state.original_fields = dict(extracted_fields)
+
+            # --- QR / Barcode detection for all document types ---
+            # Scanned data is classified locally (url, invoice, product, phone, etc.)
+            # and stored as searchable text when usable.
+            try:
+                qr_result = detect_qr_barcode(img_bgr)
+                if qr_result.all_text:
+                    existing_notes = st.session_state.extracted_fields.get("notes", "")
+                    qr_block = (
+                        f"\n\n--- QR/Barcode ---\n{qr_result.all_text}"
+                    )
+                    st.session_state.extracted_fields["notes"] = (
+                        existing_notes + qr_block
+                    )
+
+                    # Store usable QR/barcode data in dedicated fields
+                    if qr_result.qr_text and qr_result.usable:
+                        st.session_state.extracted_fields["qr_code"] = qr_result.qr_text
+                    if qr_result.barcode_text and qr_result.usable:
+                        st.session_state.extracted_fields["barcode"] = qr_result.barcode_text
+
+                    # If QR/barcode data looks like an invoice number and none found yet,
+                    # use it as the invoice number
+                    if (
+                        qr_result.data_type == "invoice"
+                        and st.session_state.extracted_fields.get("invoice_number") == "-"
+                    ):
+                        st.session_state.extracted_fields["invoice_number"] = (
+                            qr_result.qr_text or qr_result.barcode_text
+                        )
+
+                    st.session_state.original_fields = dict(
+                        st.session_state.extracted_fields
+                    )
+            except Exception:
+                pass
+
+            # --- Local document understanding for Invoices and Bills ---
+            # All header fields (vendor, invoice number, date, PO, subtotal, total, notes)
+            # go through the local parser so they are understood correctly.
+            if st.session_state.ocr_document_type in ("Invoices", "Bills"):
+                try:
+                    understood = parse_invoice_document(result.text)
+                    st.session_state.line_items = understood.get("line_items", [])
+                    if st.session_state.get("use_local_line_ai", True):
+                        try:
+                            ai_items = extract_line_items(result.text)
+                            if ai_items and len(ai_items) >= len(st.session_state.line_items):
+                                st.session_state.line_items = ai_items
+                                st.session_state["line_ai_notice"] = "Line items extracted with local AI."
+                            elif ai_items:
+                                st.session_state["line_ai_notice"] = (
+                                    "Local AI returned fewer rows. Built-in parser results are shown."
+                                )
+                            else:
+                                st.session_state["line_ai_notice"] = "Local AI found no items. Local parser results are shown."
+                        except (OSError, ValueError, KeyError, TypeError, requests.RequestException) as exc:
+                            st.session_state["line_ai_notice"] = (
+                                f"Local AI unavailable or returned an invalid response ({exc}). "
+                                "Local parser results are shown."
+                            )
+
+                    # Override header fields with local understanding results
+                    field_map = {
+                        "vendor": understood.get("vendor", "-"),
+                        "address": understood.get("address", "-"),
+                        "invoice_number": understood.get("invoice_number", "-"),
+                        "phone_number": understood.get("phone_number", "-"),
+                        "date": understood.get("date", "-"),
+                        "unit": understood.get("unit", "-"),
+                        "operator": understood.get("operator", "-"),
+                        "subtotal": understood.get("subtotal", "-"),
+                        "tax": understood.get("tax", "-"),
+                        "total": understood.get("total", "-"),
+                    }
+                    # Merge notes: keep OCR notes + parsed understanding notes
+                    understood_notes = understood.get("raw_text", "")
+                    existing_notes = st.session_state.extracted_fields.get("notes", "")
+                    field_map["notes"] = (existing_notes + "\n\n" + understood_notes).strip()
+
+                    for key, value in field_map.items():
+                        if value:
+                            st.session_state.extracted_fields[key] = value
+
+                    # Ensure all expected fields have a value (use "-" for empty)
+                    for key in FIELD_KEYS:
+                        if not st.session_state.extracted_fields.get(key):
+                            st.session_state.extracted_fields[key] = "-"
+
+                    st.session_state.original_fields = dict(
+                        st.session_state.extracted_fields
+                    )
+                except Exception:
+                    st.session_state.line_items = []
         except Exception as exc:  # pragma: no cover
             st.error(f"Extraction failed: {exc}")
             return
@@ -493,7 +727,17 @@ def _run_extraction(auto_enhance: bool) -> None:
         existing_invoice_numbers=existing_numbers,
     )
     sid = save_current_extraction()
-    set_status(sid, "Pending", db_path=current_db())
+    # Save line items for Invoices/Bills
+    doc_type = st.session_state.get("ocr_document_type", "")
+    if doc_type in ("Invoices", "Bills"):
+        try:
+            save_line_items(
+                sid,
+                st.session_state.get("line_items", []),
+                db_path=current_db(),
+            )
+        except Exception:
+            pass
     st.session_state["_requested_page"] = "Review"
     st.rerun()
 
@@ -503,12 +747,19 @@ def render_upload_tab() -> None:
     st.caption("Select a type and add a file or camera capture.")
     button_selector(
         "Document type",
-        ["Invoices", "Forms", "Scans"],
+        ["Invoices", "Forms", "Scans", "Bills"],
         "document_type",
         columns=3,
         default="Invoices",
     )
-    st.caption("Handwriting is always saved to Scans.")
+    st.caption("Handwriting is always saved to Scans. Bills are stored in a separate bills.db database.")
+    if st.session_state.document_type in ("Invoices", "Bills"):
+        st.checkbox(
+            "Use local AI for line items",
+            value=True,
+            key="use_local_line_ai",
+            help="Requires Ollama and the configured local model. Falls back to the built-in parser if unavailable.",
+        )
     st.checkbox(
         "Handwriting mode", key="handwriting_mode",
         help="Preserves faint strokes with gentle contrast enhancement. Surya handwriting accuracy varies.",
@@ -537,26 +788,29 @@ def render_upload_tab() -> None:
                 "Computer camera",
                 "Phone Front cam (scrcpy)",
                 "Phone Back cam (scrcpy)",
+                "HTTP camera stream",
             ],
             "camera_source",
             columns=3,
             default="Computer camera",
         )
-        if source != "Computer camera":
+        if source in ("Phone Front cam (scrcpy)", "Phone Back cam (scrcpy)"):
+            _stop_http_camera()
             selection = "1" if source == "Phone Front cam (scrcpy)" else "0"
-            phone_orientation = button_selector(
-                "Phone orientation",
-                ["Original", "Rotate 90°"],
-                "phone_camera_orientation",
-                columns=2,
-                default="Original",
-            )
-            orientation = 90 if phone_orientation == "Rotate 90°" else 0
-            _render_phone_camera(auto_enhance, selection, orientation)
+            _render_phone_camera(auto_enhance, selection, 0)
+        elif source == "HTTP camera stream":
+            _stop_phone_camera()
+            _render_http_camera(auto_enhance)
         else:
             _stop_phone_camera()
+            _stop_http_camera()
+            auto_capture_cam = st.toggle(
+                "Auto-capture when document detected",
+                key="computer_auto_capture",
+                help="Automatically saves the capture when a document (invoice/bill/paper) is detected — ignores people.",
+            )
             cam_result = camera_input(
-                label="Point camera at the page. Use Auto capture or Capture.",
+                label="Point camera at the page. Capture only documents (invoices, bills, papers).",
                 key="camera_input",
             )
             if cam_result and cam_result.get("image"):
@@ -564,11 +818,36 @@ def render_upload_tab() -> None:
                 _, b64 = data_url.split(",", 1)
                 img_bytes = base64.b64decode(b64)
                 cam_label = cam_result.get("camera_label") or "Selected camera"
-                _stage_camera_capture(img_bytes, cam_label, auto_enhance)
+
+                assessment = assess_document_frame(
+                    cv2.imdecode(
+                        np.frombuffer(img_bytes, dtype=np.uint8), cv2.IMREAD_COLOR
+                    )
+                )
+
+                if assessment.color == "red":
+                    st.error(
+                        f"❌ No document detected ({assessment.message}). "
+                        "Only invoices, bills, and papers are captured — not people."
+                    )
+                    return
+
+                if auto_capture_cam and assessment.color != "green":
+                    st.info(
+                        f"⏳ Waiting for a clear document ({assessment.message}). "
+                        "Position an invoice, bill, or paper in view."
+                    )
+                    return
+
+                if _assess_captured_image(img_bytes, auto_enhance, cam_label):
+                    if auto_capture_cam:
+                        st.success("✅ Document captured automatically.")
+
 
     # ---------------- File upload path ----------------
     else:
         _stop_phone_camera()
+        _stop_http_camera()
         uploaded = st.file_uploader(
             "Choose a PDF, JPG, or PNG file",
             type=["pdf", "jpg", "jpeg", "png"],
@@ -593,6 +872,62 @@ def render_upload_tab() -> None:
     # Run extraction when button clicked
     if run_ocr:
         _run_extraction(auto_enhance)
+
+
+def _assess_captured_image(
+    img_bytes: bytes, auto_enhance: bool, cam_label: str
+) -> bool:
+    """Run document detection on a captured computer-camera image.
+
+    Returns True if the image contains a document and was staged for OCR.
+    Returns False if no document was detected (e.g. a person) and the capture
+    was rejected.
+    """
+    import base64
+
+    nparr = np.frombuffer(img_bytes, dtype=np.uint8)
+    frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+    if frame is None:
+        st.error("Could not read the captured image.")
+        return False
+
+    assessment = assess_document_frame(frame)
+
+    if assessment.color == "red":
+        st.error(
+            f"❌ No document detected ({assessment.message}). "
+            "Please position an invoice, bill, or paper in front of the camera."
+        )
+        return False
+
+    if assessment.color == "yellow":
+        st.warning(
+            f"⚠️ {assessment.message} "
+            "Position the document fully in view for best results."
+        )
+
+    # Document detected (green or yellow) — stage it for OCR.
+    source_digest = hashlib.sha256(img_bytes).hexdigest()
+    if (
+        st.session_state.get("document_digest") != source_digest
+        or not st.session_state.file_path
+    ):
+        ensure_upload_dir()
+        cam_name = f"capture_{uuid.uuid4().hex[:8]}.jpg"
+        cam_path = str(UPLOAD_DIR / cam_name)
+        with open(cam_path, "wb") as f:
+            f.write(img_bytes)
+        st.session_state.camera_name = cam_name
+        st.session_state.camera_path = cam_path
+        st.session_state.file_path = cam_path
+        st.session_state.document_digest = source_digest
+        st.session_state.prepared_image_digest = None
+        st.session_state.prepared_image = None
+    st.session_state.filename = Path(st.session_state.file_path).name
+    st.caption(f"📷 Camera: {cam_label} — {assessment.message}")
+    _display_staged_image(source_digest, auto_enhance)
+    return True
+
 
 
 def render_invoice_review() -> None:
@@ -683,20 +1018,131 @@ def render_invoice_review() -> None:
                 save_current_extraction()
                 st.success("Corrections saved to the invoice archive.")
 
+    # --- Line items (Invoices & Bills) ---
+    doc_type = st.session_state.get("ocr_document_type", "")
+    if doc_type in ("Invoices", "Bills"):
+        st.divider()
+        st.subheader("📦 Line Items (editable)")
+        if notice := st.session_state.get("line_ai_notice"):
+            st.caption(notice)
+        st.caption("Review and correct the detected line items. Totals are recomputed from Amount.")
+
+        items = st.session_state.get("line_items", [])
+        if not items:
+            st.info("No line items detected automatically. You can add items manually below.")
+
+        # Build editable dataframe
+        import pandas as pd
+
+        df = pd.DataFrame(items) if items else pd.DataFrame(
+            columns=["line_no", "product", "price", "qty", "amount"]
+        )
+        # Ensure all columns exist
+        for col in ["line_no", "product", "price", "qty", "amount"]:
+            if col not in df.columns:
+                df[col] = ""
+
+        edited = st.data_editor(
+            df,
+            num_rows="dynamic",
+            width="stretch",
+            key=f"line_items_editor_{st.session_state.get('ocr_run_id', 'manual')}",
+            column_config={
+                "line_no": st.column_config.TextColumn("Ln", width="small"),
+                "product": st.column_config.TextColumn("Product", width="large"),
+                "price": st.column_config.TextColumn("Price", width="small"),
+                "qty": st.column_config.TextColumn("Qty", width="small"),
+                "amount": st.column_config.TextColumn("Amount", width="small"),
+            },
+        )
+
+        # Recompute totals from amounts
+        try:
+            amounts = []
+            for v in edited["amount"].tolist():
+                v_clean = str(v).replace(",", "").strip()
+                amounts.append(float(v_clean) if v_clean else 0.0)
+            computed_total = sum(amounts)
+        except Exception:
+            computed_total = 0.0
+
+        st.caption(f"Computed total from line items: **{computed_total:,.2f}**")
+
+        col_save_items, _ = st.columns([2, 3])
+        with col_save_items:
+            if st.button("💾 Save line items", type="primary", key="save_line_items_btn"):
+                cleaned_items = []
+                for _, row in edited.iterrows():
+                    cleaned_items.append({
+                        "line_no": str(row.get("line_no", "")).strip(),
+                        "product": str(row.get("product", "")).strip(),
+                        "price": str(row.get("price", "")).strip(),
+                        "qty": str(row.get("qty", "")).strip(),
+                        "amount": str(row.get("amount", "")).strip(),
+                    })
+                # Remove empty rows
+                cleaned_items = [
+                    it for it in cleaned_items
+                    if it["product"] or it["amount"] or it["line_no"]
+                ]
+                st.session_state.line_items = cleaned_items
+                if st.session_state.current_session_id:
+                    save_line_items(
+                        st.session_state.current_session_id,
+                        cleaned_items,
+                        db_path=current_db(),
+                    )
+                    # Also update the total field from computed total
+                    if computed_total > 0:
+                        update_field(
+                            st.session_state.current_session_id,
+                            "total",
+                            f"{computed_total:,.2f}",
+                            st.session_state.extracted_fields.get("total", ""),
+                            db_path=current_db(),
+                        )
+                    st.success(f"Saved {len(cleaned_items)} line item(s).")
+
     with st.expander("Learning from reviewed text"):
-        st.caption("Save examples only after checking them against the document.")
-        if st.checkbox("I have checked all extracted fields", key="fields_reviewed"):
-            if st.button("Save reviewed fields for learning"):
+        st.caption(
+            "Save examples only after checking them against the document. "
+            "Agree to each image/document below, then train once on all agreed items."
+        )
+        if "fine_tune_queue" not in st.session_state:
+            st.session_state.fine_tune_queue = []
+
+        agreed = st.checkbox("I have checked all extracted fields", key="fields_reviewed")
+
+        if agreed:
+            if st.button("Agree & save for fine-tuning", key="save_fine_tune_pair"):
                 save_training_pair(
                     st.session_state.current_session_id or new_session_id(),
-                    st.session_state.get("ocr_file_path") or st.session_state.file_path, st.session_state.extracted_text,
+                    st.session_state.get("ocr_file_path") or st.session_state.file_path,
+                    st.session_state.extracted_text,
                     st.session_state.extracted_fields,
                     original_fields=st.session_state.get("original_fields", {}),
                     language=st.session_state.get("ocr_run_language", ""),
                     handwriting=st.session_state.get("ocr_run_handwriting", False),
                 )
+                st.session_state.fine_tune_queue.append({
+                    "session_id": st.session_state.current_session_id or new_session_id(),
+                    "filename": st.session_state.get("ocr_filename") or st.session_state.filename or "document",
+                })
+                st.success("Saved for fine-tuning. Agree to remaining images, then train.")
+
+        if st.session_state.fine_tune_queue:
+            st.info(
+                f"{len(st.session_state.fine_tune_queue)} document(s) agreed for fine-tuning. "
+                "Train once on all agreed documents."
+            )
+            if st.button(
+                "Train fine-tune model on all agreed documents",
+                type="primary",
+                key="train_fine_tune_all",
+            ):
                 result = train_self_learning()
-                st.success(f"Reviewed fields saved. {result['rules']} repeated corrections learned.")
+                st.session_state.fine_tune_queue = []
+                st.success(f"Training complete. {result['rules']} repeated corrections learned.")
 
         render_block_review()
 
@@ -739,6 +1185,9 @@ def render_block_review() -> None:
     if not images and st.session_state.get("ocr_image") is not None:
         images = [st.session_state.ocr_image]
     if blocks and images:
+        if "fine_tune_blocks" not in st.session_state:
+            st.session_state.fine_tune_blocks = []
+
         run_id = st.session_state.get("ocr_run_id", "")
         selected_page = st.session_state.get(f"ocr_review_page_{run_id}", 0)
         page_index = selected_page if 0 <= selected_page < len(images) else 0
@@ -779,7 +1228,36 @@ def render_block_review() -> None:
                     st.session_state.get("ocr_run_language", ""),
                     st.session_state.get("ocr_run_handwriting", False),
                 )
-                st.success("Reviewed image and transcription saved.")
+                st.session_state.fine_tune_blocks.append({
+                    "run_id": run_id,
+                    "page_index": page_index,
+                    "block_index": index,
+                    "text": transcription,
+                })
+                st.success("Saved for fine-tuning. Add more blocks, then train below.")
+
+        if st.session_state.fine_tune_blocks:
+            st.info(
+                f"{len(st.session_state.fine_tune_blocks)} block(s) queued for fine-tuning."
+            )
+            train_col, _ = st.columns([2, 3])
+            with train_col:
+                if st.button(
+                    "Train fine-tune model on all queued blocks",
+                    type="primary",
+                    key="train_blocks_fine_tune",
+                ):
+                    # Blue label while training
+                    with st.status(label="Training fine-tune model...", state="running") as status:
+                        try:
+                            result = train_self_learning()
+                            st.session_state.fine_tune_blocks = []
+                            status.update(
+                                label=f"Training complete — {result['rules']} rules learned.",
+                                state="complete",
+                            )
+                        except Exception as exc:
+                            status.update(label=f"Training failed: {exc}", state="error")
 
 
 
@@ -868,6 +1346,7 @@ def render_writing_review() -> None:
             if text.strip():
                 h, w = image.shape[:2]
                 save_reviewed_block(image, (0, 0, w, h), text, "auto", handwritten)
+            set_status(sid, "Verified", db_path=current_db())
             st.success(f"Writing review saved automatically: {sid}")
 
     with st.expander("Review blocks for fine tuning"):
@@ -923,6 +1402,17 @@ def render_database_tab() -> None:
                     tag = " ✏" if f["is_corrected"] else ""
                     conf = f" (conf {f['confidence']:.2f})" if f['confidence'] else ""
                     st.write(f"{f['name']}{tag}: **{f['value']}**{conf}")
+
+                # Show line items for Invoices/Bills
+                if collection in ("Invoices", "Bills"):
+                    items = get_line_items(s["session_id"], db_path=archive_db)
+                    if items:
+                        st.caption("Line Items:")
+                        for it in items:
+                            st.write(
+                                f"#{it['line_no']} {it['product']} — "
+                                f"Price: {it['price']} Qty: {it['qty']} Amount: {it['amount']}"
+                            )
             c1, c2 = st.columns(2)
             with c1:
                 if st.button("Delete", key=f"del_{s['session_id']}", type="secondary"):
@@ -1223,6 +1713,7 @@ def main() -> None:
     # Admin Panel page - only show this, hide main pages
     if st.session_state.get("app_page") == "⚙️ Admin Panel":
         _stop_phone_camera()
+        _stop_http_camera()
         if not current_user or not is_admin(current_user):
             render_admin_login()
         else:
@@ -1238,6 +1729,7 @@ def main() -> None:
 
     if page != "Upload & Extract":
         _stop_phone_camera()
+        _stop_http_camera()
 
     st.sidebar.title("Workspace")
     for index, page_option in enumerate(pages):

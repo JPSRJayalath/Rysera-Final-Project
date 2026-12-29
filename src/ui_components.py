@@ -67,6 +67,7 @@ def terminal_output_panel(output: str) -> None:
             padding: 12px;
             background: #000000;
             color: #00ff00;
+            border-radius: 12px;
             font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
         }}
         #{panel_id}::-webkit-scrollbar {{

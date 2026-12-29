@@ -37,7 +37,7 @@ The app now requires login. On first launch, create an admin account. The deskto
 - **Change Password** - Change your account password
 - **Terminal** - Built-in terminal for admin commands
 
-In **Upload & Extract**, choose **Camera capture** and select **Computer camera** to enable a built-in/USB camera, or choose a phone camera option to use an Android phone. Computer-camera access is requested only after clicking **Request camera access**; if access is denied, allow it for Rysera or the Python/Terminal app in **System Settings → Privacy & Security → Camera**. The live guide turns green when the page is framed and clear, yellow when it needs refocusing/repositioning, and red when the page is not properly framed. **Auto capture** captures after a clear frame stays green briefly.
+In **Upload & Extract**, choose **Camera capture** and select **Computer camera** to enable a built-in/USB camera, **HTTP camera stream** to preview `http://127.0.0.1:8765/cam.ts`, or a phone camera option to use an Android phone. Computer-camera access is requested only after clicking **Request camera access**; if access is denied, allow it for Rysera or the Python/Terminal app in **System Settings → Privacy & Security → Camera**. The live guide turns green when the page is framed and clear, yellow when it needs refocusing/repositioning, and red when the page is not properly framed. **Auto capture** captures after a clear frame stays green briefly.
 
 The Android option requires Android 12 or newer, USB debugging, and `scrcpy` plus `ffmpeg` installed on the computer (macOS: `brew install scrcpy ffmpeg`). Connect and authorize the phone, then click **Connect phone camera** and approve any permission prompt on the phone. **Phone Front cam (scrcpy)** selects camera ID 1; **Phone Back cam (scrcpy)** selects camera ID 0. The stream requests 1920×1080 at 15 FPS. Choose **Original** to use no orientation option, or **Rotate 90°** to pass `--orientation=90`. Camera IDs and supported resolutions vary by phone.
 
@@ -58,3 +58,20 @@ To use a completed adapter, set `RYSERA_SURYA_ADAPTER` to its directory before s
 ## Self-Learning
 
 When users correct extracted invoice fields in the Review page, the image + original OCR output + corrected fields are automatically saved as training pairs in `data/self_learning/`. Use the Admin Panel → Model Training to fine-tune Surya on your collected corrections.
+# Local AI for invoice line items
+
+The upload screen can use a local Ollama model to interpret invoice and bill
+line items. Surya still performs OCR. The built-in parser is used if the local
+model is unavailable or returns no items.
+
+Install [Ollama](https://docs.ollama.com/quickstart), start its local service,
+and download the default model once.
+
+```bash
+ollama pull qwen3:8b
+```
+
+Enable **Use local AI for line items** on the upload screen. The app connects
+to Ollama at `127.0.0.1:11434`. To use another installed model, set
+`RYSERA_INVOICE_MODEL` before starting Streamlit. Review the editable line
+items before saving, especially when OCR omits prices or totals.

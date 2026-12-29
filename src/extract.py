@@ -155,12 +155,15 @@ def extract_pages(engine: OCREngine, images: list[np.ndarray]) -> OCRResult:
 # Field keys the app expects
 FIELD_KEYS = [
     "vendor",
+    "address",
     "invoice_number",
     "date",
     "subtotal",
     "tax",
     "total",
-    "po_number",
+    "phone_number",
+    "qr_code",
+    "barcode",
     "notes",
 ]
 
@@ -276,3 +279,70 @@ def parse_fields_from_text(text: str) -> dict[str, str]:
     fields["notes"] = text[:500]
 
     return fields
+
+
+def parse_line_items_from_text(text: str) -> list[dict]:
+    """Extract line items from invoice/bill OCR text.
+
+    Handles common patterns like:
+        01 9556 GENTS T-SHIRT 3395.00 X 1 3395.00
+        01 GENTS T-SHIRT 3395.00 1 3395.00
+
+    Returns a list of dicts with keys: line_no, product, price, qty, amount.
+    """
+    import re
+
+    items: list[dict] = []
+    if not text:
+        return items
+
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+
+    skip_keywords = (
+        "ln", "product", "price", "qty", "amount", "item", "description",
+        "unit", "total", "subtotal", "tax", "grand", "balance", "date",
+        "invoice", "no:", "operator", "unit:", "sri lanka", "www.", "+",
+        "card", "master", "visa", "exchange", "refund", "thanks", "system",
+    )
+
+    for line in lines:
+        line_lower = line.lower()
+
+        # Skip header / separator / short keyword lines
+        if len(line) < 8:
+            continue
+        if any(kw in line_lower for kw in skip_keywords) and len(line) < 50:
+            continue
+        if re.fullmatch(r"[-=_~*#]+", line.strip()):
+            continue
+
+        # Pattern 1: number product price X qty amount
+        m = re.match(
+            r"^(\d+)\s+(.+?)\s+([\d,]+\.\d{2})\s*[Xx]\s*(\d+)\s+([\d,]+\.\d{2})$",
+            line,
+        )
+        if m:
+            items.append({
+                "line_no": m.group(1),
+                "product": m.group(2).strip(),
+                "price": m.group(3),
+                "qty": m.group(4),
+                "amount": m.group(5),
+            })
+            continue
+
+        # Pattern 2: number product price qty amount (no X)
+        m = re.match(
+            r"^(\d+)\s+(.+?)\s+([\d,]+\.\d{2})\s+(\d{1,4})\s+([\d,]+\.\d{2})$",
+            line,
+        )
+        if m:
+            items.append({
+                "line_no": m.group(1),
+                "product": m.group(2).strip(),
+                "price": m.group(3),
+                "qty": m.group(4),
+                "amount": m.group(5),
+            })
+
+    return items

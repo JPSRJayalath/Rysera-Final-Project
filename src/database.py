@@ -62,10 +62,22 @@ def init_db(db_path: str | Path = DEFAULT_DB_PATH) -> None:
                 FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS line_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                line_no TEXT,
+                product TEXT,
+                price TEXT,
+                qty TEXT,
+                amount TEXT,
+                FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
+            );
+
             CREATE INDEX IF NOT EXISTS idx_sessions_session_id ON sessions(session_id);
             CREATE INDEX IF NOT EXISTS idx_fields_session ON fields(session_id);
             CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
             CREATE INDEX IF NOT EXISTS idx_sessions_created ON sessions(created_at);
+            CREATE INDEX IF NOT EXISTS idx_line_items_session ON line_items(session_id);
             """
         )
         conn.commit()
@@ -105,7 +117,7 @@ def save_fields(
         for name, value in fields.items():
             conn.execute(
                 "INSERT INTO fields (session_id, field_name, field_value, confidence, is_corrected) "
-                "VALUES (?, ?, ?, 0, 0)",
+                "VALUES (?, ?, ?, ?, 0)",
                 (session_id, name, value, confidences.get(name)),
             )
         conn.execute(
@@ -284,5 +296,58 @@ def save_handwriting_detection(session_id: str, filename: str, file_path: str,
                 "INSERT INTO fields (session_id, field_name, field_value, confidence) VALUES (?, 'notes', ?, 0)",
                 (session_id, reviewed_text if reviewed_text is not None else original_text),
             )
+    finally:
+        conn.close()
+
+
+def save_line_items(
+    session_id: str,
+    items: list[dict],
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> None:
+    """Save line items for a session, replacing any existing items."""
+    conn = get_connection(db_path)
+    try:
+        conn.execute("DELETE FROM line_items WHERE session_id = ?", (session_id,))
+        for item in items:
+            conn.execute(
+                "INSERT INTO line_items (session_id, line_no, product, price, qty, amount) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    session_id,
+                    item.get("line_no", ""),
+                    item.get("product", ""),
+                    item.get("price", ""),
+                    item.get("qty", ""),
+                    item.get("amount", ""),
+                ),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_line_items(
+    session_id: str,
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> list[dict]:
+    """Return line items for a session as a list of dicts."""
+    conn = get_connection(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT line_no, product, price, qty, amount FROM line_items "
+            "WHERE session_id = ? ORDER BY id",
+            (session_id,),
+        ).fetchall()
+        return [
+            {
+                "line_no": r["line_no"] or "",
+                "product": r["product"] or "",
+                "price": r["price"] or "",
+                "qty": r["qty"] or "",
+                "amount": r["amount"] or "",
+            }
+            for r in rows
+        ]
     finally:
         conn.close()

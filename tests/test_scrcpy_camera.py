@@ -18,8 +18,9 @@ class ScrcpyCameraCommandTests(unittest.TestCase):
 
         self.assertIn("--video-source=camera", command)
         self.assertIn("--camera-id=0", command)
-        self.assertIn("--camera-size=1920x1080", command)
-        self.assertIn("--camera-fps=15", command)
+        self.assertNotIn("--camera-size=1920x1080", command)
+        self.assertIn("--video-bit-rate=20M", command)
+        self.assertIn("--camera-fps=30", command)
         self.assertIn("--no-audio", command)
         self.assertIn("--no-window", command)
         self.assertIn("--record=/dev/fd/12", command)
@@ -30,8 +31,9 @@ class ScrcpyCameraCommandTests(unittest.TestCase):
 
         for command in (original, rotated):
             self.assertIn("--camera-id=0", command)
-            self.assertIn("--camera-size=1920x1080", command)
-            self.assertIn("--camera-fps=15", command)
+            self.assertNotIn("--camera-size=1920x1080", command)
+            self.assertIn("--video-bit-rate=20M", command)
+            self.assertIn("--camera-fps=30", command)
             self.assertIn("--no-audio", command)
         self.assertNotIn("--orientation=90", original)
         self.assertIn("--orientation=90", rotated)

@@ -6,12 +6,28 @@
 <title>Camera Component</title>
 <style>
   * { box-sizing: border-box; }
+  :root {
+    --camera-section-bg: rgba(127, 127, 127, 0.04);
+    --camera-border-color: rgba(127, 127, 127, 0.35);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --camera-section-bg: rgba(255, 255, 255, 0.04);
+      --camera-border-color: rgba(255, 255, 255, 0.2);
+    }
+  }
   html { background: transparent; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     margin: 0; padding: 1rem; background: transparent; color: inherit;
   }
-  #camera-ui { max-width: 960px; margin: 0 auto; }
+  #camera-ui {
+    max-width: 992px; margin: 0 auto; padding: 1rem;
+    border: 1px solid var(--camera-border-color);
+    border-radius: 12px;
+    background: var(--camera-section-bg);
+    transition: background-color 160ms ease, border-color 160ms ease;
+  }
   #label {
     display: block; font-weight: 600; font-size: 0.95rem; margin-bottom: 0.5rem;
   }
@@ -96,6 +112,12 @@
         <button type="button" id="auto-btn" class="secondary" disabled aria-pressed="false">Auto capture: off</button>
       </div>
 
+      <div class="controls">
+        <button type="button" id="capture-btn" class="primary" disabled>📷 Capture photo</button>
+        <button type="button" id="use-btn" class="primary" style="display:none">✅ Use this image</button>
+        <button type="button" id="retake-btn" class="secondary" style="display:none">🔄 Retake</button>
+      </div>
+
       <div id="video-container">
         <video id="video" autoplay playsinline muted></video>
         <div id="empty-state">No camera available</div>
@@ -103,14 +125,8 @@
         <div id="guide-status"></div>
       </div>
 
-      <button type="button" id="capture-btn" class="secondary" disabled>📷 Capture</button>
-
       <div id="preview-container">
         <img id="preview-img" alt="Captured image">
-        <div style="padding: 0.5rem; text-align: center; background: var(--camera-secondary-bg, transparent);">
-          <button type="button" id="use-btn" class="primary">✅ Use this image</button>
-          <button type="button" id="retake-btn" class="secondary" style="margin-left:0.5rem;">🔄 Retake</button>
-        </div>
       </div>
 
       <div id="status"></div>
@@ -180,8 +196,25 @@
     var root = document.documentElement;
     if (theme.backgroundColor) document.body.style.backgroundColor = theme.backgroundColor;
     if (theme.textColor) document.body.style.color = theme.textColor;
+    if (theme.backgroundColor) {
+      var background = window.getComputedStyle(document.body).backgroundColor;
+      var channels = background.match(/[\d.]+/g);
+      if (channels && channels.length >= 3) {
+        var luminance =
+          Number(channels[0]) * 0.299 +
+          Number(channels[1]) * 0.587 +
+          Number(channels[2]) * 0.114;
+        root.style.setProperty(
+          '--camera-border-color',
+          luminance > 127 ? 'rgba(0, 0, 0, 0.16)' : 'rgba(255, 255, 255, 0.2)'
+        );
+      }
+    }
     if (theme.secondaryBackgroundColor) {
       root.style.setProperty('--camera-secondary-bg', theme.secondaryBackgroundColor);
+      root.style.setProperty('--camera-section-bg', theme.secondaryBackgroundColor);
+    } else if (theme.backgroundColor) {
+      root.style.setProperty('--camera-section-bg', theme.backgroundColor);
     }
     if (theme.primaryColor) {
       root.style.setProperty('--camera-primary', theme.primaryColor);
@@ -306,14 +339,16 @@
     guideStatus.style.display = 'none';
     previewContainer.style.display = 'none';
     captureBtn.style.display = 'inline-block';
+    useBtn.style.display = 'none';
+    retakeBtn.style.display = 'none';
     captureBtn.disabled = true;
     setStatus('Starting camera…', '');
     try {
       var stream = await navigator.mediaDevices.getUserMedia({
         video: {
           deviceId: { exact: deviceId },
-          width: { ideal: 1280 },
-          height: { ideal: 720 }
+          width: { ideal: 3840 },
+          height: { ideal: 2160 }
         }
       });
       var track = stream.getVideoTracks()[0];
@@ -384,7 +419,7 @@
     canvas.height = video.videoHeight;
     var ctx = canvas.getContext('2d');
     ctx.drawImage(video, 0, 0);
-    var dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    var dataUrl = canvas.toDataURL('image/jpeg', 0.99);
 
     previewImg.src = dataUrl;
     previewContainer.style.display = 'block';
@@ -392,6 +427,8 @@
     guide.style.display = 'none';
     guideStatus.style.display = 'none';
     captureBtn.style.display = 'none';
+    useBtn.style.display = 'inline-block';
+    retakeBtn.style.display = 'inline-block';
     autoBtn.disabled = true;
     stopQualityChecks();
     setStatus('Image captured.', 'success');
@@ -490,6 +527,8 @@
     guide.style.display = 'block';
     guideStatus.style.display = 'block';
     captureBtn.style.display = 'inline-block';
+    useBtn.style.display = 'none';
+    retakeBtn.style.display = 'none';
     captureBtn.disabled = !currentStream;
     autoBtn.disabled = !currentStream;
     if (currentStream) startQualityChecks();

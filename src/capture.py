@@ -37,7 +37,7 @@ def save_uploaded_file(uploaded) -> str:
     return str(dest)
 
 
-def load_document_pages(path: str, dpi: int = 300) -> list[np.ndarray]:
+def load_document_pages(path: str, dpi: int = 400) -> list[np.ndarray]:
     """Load an image or render every PDF page as a BGR numpy array."""
     img = cv2.imread(path)
     if img is not None:
@@ -90,16 +90,13 @@ def load_image(path: str) -> np.ndarray:
 
 
 def enhance_image(img: np.ndarray) -> np.ndarray:
-    """Auto image enhancement: grayscale -> denoise -> contrast (CLAHE) -> threshold."""
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    # Mild denoise to keep text edges
-    denoised = cv2.fastNlMeansDenoising(gray, None, h=10, templateWindowSize=7, searchWindowSize=21)
-    # Contrast-limited adaptive histogram equalization
+    """Improve local contrast while preserving color and fine text detail."""
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-    enhanced = clahe.apply(denoised)
-    # Otsu binarization for clean OCR input
-    _, thresh = cv2.threshold(enhanced, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    return thresh
+    if img.ndim == 2:
+        return clahe.apply(img)
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    lightness, a, b = cv2.split(lab)
+    return cv2.cvtColor(cv2.merge((clahe.apply(lightness), a, b)), cv2.COLOR_LAB2BGR)
 
 
 def deskew(img: np.ndarray) -> np.ndarray:
