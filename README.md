@@ -39,7 +39,7 @@ The app now requires login. On first launch, create an admin account. The deskto
 
 In **Upload & Extract**, choose **Camera capture** and select **Computer camera** to enable a built-in/USB camera, **HTTP camera stream** to preview `http://127.0.0.1:8765/cam.ts`, or a phone camera option to use an Android phone. Computer-camera access is requested only after clicking **Request camera access**; if access is denied, allow it for Rysera or the Python/Terminal app in **System Settings → Privacy & Security → Camera**. The live guide turns green when the page is framed and clear, yellow when it needs refocusing/repositioning, and red when the page is not properly framed. **Auto capture** captures after a clear frame stays green briefly.
 
-The Android option requires Android 12 or newer, USB debugging, and `scrcpy` plus `ffmpeg` installed on the computer (macOS: `brew install scrcpy ffmpeg`). Connect and authorize the phone, then click **Connect phone camera** and approve any permission prompt on the phone. **Phone Front cam (scrcpy)** selects camera ID 1; **Phone Back cam (scrcpy)** selects camera ID 0. The stream requests 1920×1080 at 15 FPS. Choose **Original** to use no orientation option, or **Rotate 90°** to pass `--orientation=90`. Camera IDs and supported resolutions vary by phone.
+The Android option requires Android 12 or newer, USB debugging, and `scrcpy` plus `ffmpeg` installed on the computer. See [External Tools Installation](#external-tools-installation) for install commands on Windows, macOS, and Linux. Connect and authorize the phone, then click **Connect phone camera** and approve any permission prompt on the phone. **Phone Front cam (scrcpy)** selects camera ID 1; **Phone Back cam (scrcpy)** selects camera ID 0. The stream requests 1920×1080 at 15 FPS. Choose **Original** to use no orientation option, or **Rotate 90°** to pass `--orientation=90`. Camera IDs and supported resolutions vary by phone.
 
 Training and self-learning data is stored in `data/admin/` and `data/self_learning/`.
 
@@ -64,7 +64,7 @@ The upload screen can use a local Ollama model to interpret invoice and bill
 line items. Surya still performs OCR. The built-in parser is used if the local
 model is unavailable or returns no items.
 
-Install [Ollama](https://docs.ollama.com/quickstart), start its local service,
+Install [Ollama](https://ollama.com/download) for your platform (Windows, macOS, or Linux), start its local service,
 and download the default model once.
 
 ```bash
@@ -77,20 +77,39 @@ to Ollama at `127.0.0.1:11434`. To use another installed model, set
 items before saving, especially when OCR omits prices or totals.
 # Using llama.cpp instead of Ollama
 
-Download a Gemma GGUF with your `llama` CLI.
+Install [llama.cpp](https://github.com/ggerganov/llama.cpp/releases) for your platform (Windows, macOS, or Linux), then download a Gemma GGUF with your `llama` CLI.
 
 ```bash
 llama download -hf ggml-org/gemma-3-4b-it-GGUF:Q4_K_M --no-mmproj
 ```
 
 Rysera starts the selected llama model when invoice extraction needs it.
-Choose the model under **Llama invoice model**. The app releases its server
-after 60 seconds of inactivity. Download the selected model first with
-`llama download`. The server uses port 8081.
+Choose the model under **Llama invoice model**. After the AI request for an
+invoice completes (including all pages' OCR text), Rysera stops the server
+immediately so the model process releases its memory. Download the selected model with
+`llama download`. Rysera chooses an available local port for the server.
+The default selection is **Qwen3 4B Instruct · UD-Q4_K_XL**, chosen for
+instruction-following and structured text extraction. Gemma 4 E2B and Gemma 3
+4B are also available in the model list. Download the selected model before
+first use.
 
 ```bash
 llama download -hf ggml-org/gemma-4-E2B-GGUF:Q8_0 --no-mmproj
 ```
+
+For Qwen3 4B Instruct, download its matching quantization before selecting it:
+
+```bash
+llama download -hf unsloth/Qwen3-4B-Instruct-2507-GGUF:UD-Q4_K_XL --no-mmproj
+```
+
+The app starts llama in offline mode. If startup fails, the line item notice
+shows the server's error output. Check that the selected model is cached and
+that your installed llama version supports its architecture.
+
+Bill totals are read from labeled OCR summary fields. If no reliable total
+label is found, the field is left blank for review. Saving line items does
+not replace the bill total with the item sum, which may exclude tax or discounts.
 
 Then launch Rysera from the project directory.
 

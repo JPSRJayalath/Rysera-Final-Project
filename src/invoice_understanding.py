@@ -40,6 +40,14 @@ def parse_invoice_document(text: str) -> dict:
                 vendor_lines.append(ln)
     if vendor_lines:
         result["vendor"] = " | ".join(vendor_lines[:2])
+    for ln in lines:
+        match = re.match(
+            r"(?i)^\s*(?:vendor|supplier|seller|merchant|company\s+name)\s*[:#-]\s*(.+?)\s*$",
+            ln,
+        )
+        if match:
+            result["vendor"] = match.group(1).strip()
+            break
 
     # --- Invoice Number ---
     inv_patterns = [
@@ -53,8 +61,24 @@ def parse_invoice_document(text: str) -> dict:
             result["invoice_number"] = m.group(1).strip()
             break
 
+    # --- Date ---
+    date_value = (
+        r"(?:\d{4}[./-]\d{1,2}[./-]\d{1,2}"
+        r"|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}"
+        r"|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}"
+        r"|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+\d{4})"
+    )
+    date_patterns = [
+        rf"(?i)\b(?:invoice\s+)?date(?:\s+of\s+(?:issue|invoice))?\s*[:#-]?\s*({date_value})",
+        rf"\b({date_value})\b",
+    ]
+    for pat in date_patterns:
+        m = re.search(pat, joined)
+        if m:
+            result["date"] = m.group(1).strip()
+            break
+
     # --- Fallback invoice number detection (primary key) ---
-    # If no explicit invoice number found, generate one from vendor + date + content hash
     if result["invoice_number"] == "-":
         vendor_part = re.sub(r"[^A-Za-z0-9]", "", result.get("vendor", ""))[:8].upper()
         date_part = re.sub(r"[^0-9]", "", result.get("date", ""))[:8]
@@ -68,19 +92,6 @@ def parse_invoice_document(text: str) -> dict:
             result["invoice_number"] = f"INV{date_part}{content_hash}"
         else:
             result["invoice_number"] = f"INV{content_hash}"
-
-    # --- Date ---
-    date_patterns = [
-        r"(?i)date\s*:?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})",
-        r"\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\b",
-        r"(?i)date\s*:?\s*(\d{1,2}[/ ]\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4})",
-        r"\b(\d{1,2}[/ ]\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4})\b",
-    ]
-    for pat in date_patterns:
-        m = re.search(pat, joined)
-        if m:
-            result["date"] = m.group(1).strip()
-            break
 
     # --- Phone Number (was PO number) ---
     phone_patterns = [
@@ -97,9 +108,26 @@ def parse_invoice_document(text: str) -> dict:
             result["phone_number"] = m.group(1).strip()
             break
 
-    # --- Address (lines before INVOICE/BILL header) ---
+    # --- Address ---
+    for index, ln in enumerate(lines):
+        match = re.match(
+            r"(?i)^\s*(?:(?:vendor|seller|supplier)\s+)?address\s*[:#-]?\s*(.*?)\s*$",
+            ln,
+        )
+        if not match:
+            match = re.match(r"(?i)^\s*(?:bill\s+to|ship\s+to)\s*[:#-]?\s*(.*?)\s*$", ln)
+        if match:
+            address = match.group(1).strip(" ,")
+            if not address:
+                following = lines[index + 1:index + 3]
+                address = ", ".join(line for line in following if _looks_like_address(line))
+            if address:
+                result["address"] = address
+                break
+
+    # Unlabeled address lines are only considered in the document header.
     address_lines = []
-    if invoice_idx > 0:
+    if result["address"] == "-" and invoice_idx > 0:
         for ln in lines[0:invoice_idx]:
             if _looks_like_address(ln):
                 address_lines.append(ln)
@@ -120,12 +148,17 @@ def parse_invoice_document(text: str) -> dict:
         result["operator"] = m.group(1).strip()
 
     # --- Line Items (single-line + multi-line formats) ---
-    result["line_items"] = _parse_line_items_local(lines)
+    receipt_items = _parse_numbered_receipt(lines)
+    result["line_items"] = receipt_items or _parse_line_items_local(lines)
+    result["numbered_receipt"] = bool(receipt_items)
 
     # --- Money fields ---
-    result["subtotal"] = _extract_money(joined, ["sub total", "subtotal", "sub-total"]) or "-"
-    result["tax"] = _extract_money(joined, ["tax", "vat", "gst"]) or "-"
-    result["total"] = _extract_money(joined, ["total", "grand total", "amount due", "balance due"]) or "-"
+    result["subtotal"] = _extract_money(lines, ["sub total", "subtotal", "sub-total", "gross amount"]) or "-"
+    result["tax"] = _extract_money(lines, ["tax amount", "total tax", "tax", "vat", "gst"]) or "-"
+    result["total"] = _extract_money(lines, [
+        "grand total", "invoice total", "total payable", "amount payable",
+        "amount due", "balance due", "net payable", "net amount", "total price", "total",
+    ]) or "-"
     if len(result["line_items"]) == 1:
         item = result["line_items"][0]
         if not item["amount"] and result["subtotal"] != "-":
@@ -135,12 +168,6 @@ def parse_invoice_document(text: str) -> dict:
                     item["amount"] = result["subtotal"]
             except InvalidOperation:
                 pass
-
-    # Fallback total from last money-like value near bottom
-    if result["total"] == "-":
-        money_vals = re.findall(r"([\d,]+\.\d{2})", joined)
-        if money_vals:
-            result["total"] = money_vals[-1]
 
     return result
 
@@ -196,10 +223,68 @@ def _looks_like_vendor(line: str) -> bool:
     )
     if any(skip_k in lower for skip_k in skip):
         return False
+    if re.match(r"(?i)^\s*(?:address|street|road|city|bill\s+to|ship\s+to)\b", line):
+        return False
+    if re.match(r"^\s*\d", line) and _looks_like_address(line):
+        return False
     # Must contain at least one letter
     if not re.search(r"[A-Za-z]", line):
         return False
     return True
+
+
+def _parse_numbered_receipt(lines: list[str]) -> list[dict]:
+    """Parse receipts with numbered codes and possibly wrapped weighted items."""
+    header = next((i for i, line in enumerate(lines) if re.search(
+        r"(?i)\bln\b.*\b(?:item|product)\b.*\bprice\b.*\bqty\b.*\bamount\b", line
+    )), None)
+    if header is None:
+        return []
+    start = re.compile(r"^(\d{1,3})\s+(\d{4,})\s*:\s*(.*)$")
+    detail = re.compile(
+        r"(?P<price>\d[\d,]*\.\d{2})\s+"
+        r"(?P<qty>\d+(?:\.\d+)?)\s+"
+        r"(?P<amount>\d[\d,]*\.\d{2})\s*$"
+    )
+    items = []
+    i = header + 1
+    while i < len(lines):
+        match = start.match(lines[i])
+        if not match:
+            i += 1
+            continue
+        line_no, code, first = match.groups()
+        parts = [first]
+        i += 1
+        while i < len(lines) and not start.match(lines[i]):
+            if re.match(r"(?i)^(?:gross amount|net amount|promotion discount|cash|subtotal|total change)\b", lines[i]):
+                break
+            parts.append(lines[i])
+            i += 1
+        block = " ".join(parts)
+        # OCR can insert spaces after thousands separators or split the final cent.
+        block = re.sub(r"(?<=\d),\s+(?=\d{3}(?:\.|,))", ",", block)
+        block = re.sub(r"(\d+\.\d)\s+(\d)\s*$", r"\1\2", block)
+        values = detail.search(block)
+        if not values:
+            continue
+        product = block[:values.start()].strip()
+        # A detached digit can be the end of a wrapped description.
+        product = re.sub(r"\s+\d\s*$", "", product).strip()
+        if not re.search(r"[A-Za-z]", product):
+            continue
+        price, qty, amount = values.group("price", "qty", "amount")
+        try:
+            if abs(Decimal(price.replace(",", "")) * Decimal(qty)
+                   - Decimal(amount.replace(",", ""))) > Decimal("0.05"):
+                continue
+        except InvalidOperation:
+            continue
+        items.append({
+            "line_no": line_no, "product": product, "price": price,
+            "qty": qty, "amount": amount,
+        })
+    return items
 
 
 def _parse_line_items_local(lines: list[str]) -> list[dict]:
@@ -460,17 +545,39 @@ def _parse_line_items_local(lines: list[str]) -> list[dict]:
     return items
 
 
-def _extract_money(text: str, keywords: list[str]) -> str:
-    """Find money value near given keywords."""
-    for kw in keywords:
-        # Match keyword followed by money on same line
-        pat = rf"(?i){re.escape(kw)}\s*:?\s*([\d,]+\.\d{{2}})"
-        m = re.search(pat, text)
-        if m:
-            return m.group(1)
-        # Match money then keyword
-        pat = rf"([\d,]+\.\d{{2}})\s*.{0,20}?{re.escape(kw)}"
-        m = re.search(pat, text)
-        if m:
-            return m.group(1)
+_MONEY_VALUE = re.compile(r"(?<![\w.,])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2}|\s+\d{2})(?![\d.])")
+_CURRENCY = r"(?:LKR|Rs\.?|USD|EUR|GBP|INR|[$€£₹])"
+
+
+def _extract_money(lines: list[str], keywords: list[str]) -> str:
+    """Read a labeled amount without matching a column heading or another label."""
+    for keyword in keywords:
+        label = re.escape(keyword).replace(r"\ ", r"[\s-]+")
+        pattern = re.compile(rf"(?i)(?<![\w-]){label}(?![\w-])")
+        # Prefer the last occurrence of a label in the summary.
+        for index in range(len(lines) - 1, -1, -1):
+            line = lines[index]
+            match = pattern.search(line)
+            if not match:
+                continue
+            prefix = line[:match.start()].strip(" :#-")
+            suffix = line[match.end():].strip(" :#=")
+            if prefix:
+                continue
+            # A bare Total inside a table header or a longer label is not a total.
+            if keyword == "total" and (prefix or re.match(
+                r"(?i)^(?:price|amount|tax|discount|qty|quantity)\b", suffix
+            )):
+                continue
+            if not suffix and index + 1 < len(lines):
+                suffix = lines[index + 1].strip()
+                standalone = re.sub(rf"(?i)^{_CURRENCY}\s*", "", suffix).strip()
+                if not _MONEY_VALUE.fullmatch(standalone):
+                    continue
+            # Only accept a value immediately after the label, optionally with currency.
+            suffix = re.sub(rf"(?i)^{_CURRENCY}\s*", "", suffix).strip()
+            value = _MONEY_VALUE.match(suffix)
+            if value:
+                raw = value.group()
+                return re.sub(r"\s+", ".", raw)
     return ""

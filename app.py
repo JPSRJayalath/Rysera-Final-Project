@@ -52,8 +52,8 @@ from src.extract import (
     parse_fields_from_text,
 )
 from src.invoice_understanding import parse_invoice_document
-from src.invoice_line_ai import extract_line_items
-from src.llama_runtime import LLAMA_MODELS
+from src.invoice_line_ai import extract_invoice_data, ground_items, item_quality
+from src.llama_runtime import DEFAULT_LLAMA_MODEL, LLAMA_MODELS, MODEL_LABELS
 from src.validate import run_all_validations
 from src.datasets import dataset_manager, SUPPORTED_EXTENSIONS
 from src.status import get_all_status, summary
@@ -676,15 +676,34 @@ def _run_extraction(auto_enhance: bool) -> None:
                 try:
                     understood = parse_invoice_document(result.text)
                     st.session_state.line_items = understood.get("line_items", [])
+                    ai_fields = {}
                     if st.session_state.get("use_local_line_ai", True):
                         try:
-                            ai_items = extract_line_items(result.text, st.session_state.get("llama_invoice_model"))
-                            if ai_items and len(ai_items) >= len(st.session_state.line_items):
+                            ai_data = extract_invoice_data(
+                                result.text, st.session_state.get("llama_invoice_model")
+                            )
+                            ai_fields = {
+                                key: ai_data.get(key, "") for key in (
+                                    "vendor", "address", "invoice_number", "date",
+                                    "subtotal", "tax", "total",
+                                )
+                            }
+                            ai_items = ai_data["items"]
+                            parsed_items = st.session_state.line_items
+                            grounded_parser = ground_items(parsed_items, result.text)
+                            if (
+                                ai_items
+                                and len(ai_items) >= len(parsed_items)
+                                and item_quality(ai_items) >= item_quality(grounded_parser)
+                            ):
                                 st.session_state.line_items = ai_items
-                                st.session_state["line_ai_notice"] = "Line items extracted with local AI."
+                                st.session_state["line_ai_notice"] = (
+                                    "Local AI results selected after OCR and arithmetic checks."
+                                )
                             elif ai_items:
                                 st.session_state["line_ai_notice"] = (
-                                    "Local AI returned fewer rows. Built-in parser results are shown."
+                                    "Local AI results did not improve row coverage or numeric accuracy. "
+                                    "Built-in parser results are shown."
                                 )
                             else:
                                 st.session_state["line_ai_notice"] = "Local AI found no items. Local parser results are shown."
@@ -693,6 +712,9 @@ def _run_extraction(auto_enhance: bool) -> None:
                                 f"Local AI unavailable or returned an invalid response ({exc}). "
                                 "Local parser results are shown."
                             )
+                    else:
+                        st.session_state["line_ai_notice"] = "Local AI is disabled. Showing OCR parser results."
+                    print(f"[Rysera AI] {st.session_state['line_ai_notice']}", flush=True)
 
                     # Override header fields with local understanding results
                     field_map = {
@@ -707,13 +729,16 @@ def _run_extraction(auto_enhance: bool) -> None:
                         "tax": understood.get("tax", "-"),
                         "total": understood.get("total", "-"),
                     }
+                    field_map.update({
+                        key: value for key, value in ai_fields.items() if value
+                    })
                     # Merge notes: keep OCR notes + parsed understanding notes
                     understood_notes = understood.get("raw_text", "")
                     existing_notes = st.session_state.extracted_fields.get("notes", "")
                     field_map["notes"] = (existing_notes + "\n\n" + understood_notes).strip()
 
                     for key, value in field_map.items():
-                        if value:
+                        if value and value != "-":
                             st.session_state.extracted_fields[key] = value
 
                     # Ensure all expected fields have a value (use "-" for empty)
@@ -774,10 +799,8 @@ def render_upload_tab() -> None:
             st.selectbox(
                 "Llama invoice model", LLAMA_MODELS,
                 key="llama_invoice_model",
-                format_func=lambda model: (
-                    "Gemma 4 E2B · Q8_0 (recommended)" if model == LLAMA_MODELS[0]
-                    else "Gemma 3 4B · Q4_K_M"
-                ),
+                index=LLAMA_MODELS.index(DEFAULT_LLAMA_MODEL),
+                format_func=MODEL_LABELS.get,
                 help="Loads the selected cached model when extraction needs it.",
             )
     st.checkbox(
@@ -1045,7 +1068,7 @@ def render_invoice_review() -> None:
         st.subheader("📦 Line Items (editable)")
         if notice := st.session_state.get("line_ai_notice"):
             st.caption(notice)
-        st.caption("Review and correct the detected line items. Totals are recomputed from Amount.")
+        st.caption("Review and correct the detected line items. The item sum excludes taxes and discounts unless included in Amount.")
 
         items = st.session_state.get("line_items", [])
         if not items:
@@ -1112,15 +1135,6 @@ def render_invoice_review() -> None:
                         cleaned_items,
                         db_path=current_db(),
                     )
-                    # Also update the total field from computed total
-                    if computed_total > 0:
-                        update_field(
-                            st.session_state.current_session_id,
-                            "total",
-                            f"{computed_total:,.2f}",
-                            st.session_state.extracted_fields.get("total", ""),
-                            db_path=current_db(),
-                        )
                     st.success(f"Saved {len(cleaned_items)} line item(s).")
 
     with st.expander("Learning from reviewed text"):

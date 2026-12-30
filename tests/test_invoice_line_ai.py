@@ -2,19 +2,28 @@ import json
 import unittest
 from unittest.mock import MagicMock, patch
 
-from src.invoice_line_ai import extract_line_items
+from src.invoice_line_ai import (
+    INVOICE_FIELDS,
+    extract_invoice_data,
+    extract_line_items,
+    ground_items,
+)
 from src.invoice_understanding import parse_invoice_document
 
 
 class InvoiceLineTests(unittest.TestCase):
     @patch.dict("os.environ", {"RYSERA_AI_BACKEND": "llama"})
     @patch("src.invoice_line_ai.requests.Session")
-    def test_llama_server_response(self, session_class):
+    @patch("src.invoice_line_ai.llama_server")
+    def test_llama_server_response(self, llama_server, session_class):
         session = session_class.return_value.__enter__.return_value
+        llama_server.return_value.__enter__.return_value = "http://127.0.0.1:8080"
         session.post.return_value.status_code = 200
         item = {"line_no": "1", "product": "Keyboard", "price": "2500", "qty": "1", "amount": "2500"}
+        data = {field: "" for field in INVOICE_FIELDS}
+        data["items"] = [item]
         session.post.return_value.json.return_value = {
-            "choices": [{"message": {"content": json.dumps({"items": [item]})}}]
+            "choices": [{"message": {"content": json.dumps(data)}}]
         }
         self.assertEqual(extract_line_items("Keyboard")[0]["product"], "Keyboard")
         session.get.assert_not_called()
@@ -50,6 +59,85 @@ class InvoiceLineTests(unittest.TestCase):
         self.assertEqual(rows[1]["price"], "10,000.00")
         self.assertTrue(rows[1]["product"].endswith("NT15AWHM-N42 026513"))
 
+    def test_explicit_vendor_address_and_iso_date(self):
+        text = (
+            "Vendor: Acme Office Supplies\n"
+            "Address: 12 Main Street, Colombo\n"
+            "Invoice Date: 2026-10-03\n"
+            "Invoice No: INV-204\n"
+            "Item Description Qty Unit Price Amount\n"
+        )
+        fields = parse_invoice_document(text)
+        self.assertEqual(fields["vendor"], "Acme Office Supplies")
+        self.assertEqual(fields["address"], "12 Main Street, Colombo")
+        self.assertEqual(fields["date"], "2026-10-03")
+
+    @patch.dict("os.environ", {"RYSERA_AI_BACKEND": "llama"})
+    @patch("src.invoice_line_ai.requests.Session")
+    @patch("src.invoice_line_ai.llama_server")
+    def test_ai_extracts_grounded_invoice_header(self, llama_server, session_class):
+        session = session_class.return_value.__enter__.return_value
+        llama_server.return_value.__enter__.return_value = "http://127.0.0.1:8080"
+        session.post.return_value.status_code = 200
+        text = (
+            "Acme Office Supplies\n"
+            "Address: 12 Main Street, Colombo\n"
+            "Invoice Date: 2026-10-03\n"
+            "Invoice No: INV-204\n"
+            "Total: 236.00"
+        )
+        data = {
+            "vendor": "Acme Office Supplies",
+            "address": "12 Main Street, Colombo",
+            "invoice_number": "INV-204",
+            "date": "2026-10-03",
+            "subtotal": "",
+            "tax": "",
+            "total": "236.00",
+            "items": [],
+        }
+        session.post.return_value.json.return_value = {
+            "choices": [{"message": {"content": json.dumps(data)}}]
+        }
+        result = extract_invoice_data(text)
+        self.assertEqual(result["vendor"], "Acme Office Supplies")
+        self.assertEqual(result["address"], "12 Main Street, Colombo")
+        self.assertEqual(result["date"], "2026-10-03")
+        self.assertEqual(result["total"], "236.00")
+
+    @patch.dict("os.environ", {"RYSERA_AI_BACKEND": "ollama"})
+    @patch("src.invoice_line_ai.requests.Session")
+    def test_ai_discards_header_value_not_in_ocr(self, session_class):
+        session = session_class.return_value.__enter__.return_value
+        session.get.return_value.status_code = 200
+        session.get.return_value.json.return_value = {"models": [{"name": "test:latest"}]}
+        session.post.return_value.status_code = 200
+        data = {
+            **dict.fromkeys(INVOICE_FIELDS, ""),
+            "vendor": "Invented Vendor",
+            "items": [],
+        }
+        session.post.return_value.json.return_value = {
+            "message": {"content": json.dumps(data)}
+        }
+        self.assertEqual(extract_invoice_data("Acme Supplies", model="test")["vendor"], "")
+
+    def test_grounding_keeps_description_wrapped_over_four_lines(self):
+        text = (
+            "High performance industrial\n"
+            "replacement cooling fan\n"
+            "assembly for model XZ-100\n"
+            "Price 250.00 Qty 2 Amount 500.00"
+        )
+        item = {
+            "line_no": "1",
+            "product": "High performance industrial replacement cooling fan assembly for model XZ-100",
+            "price": "250.00",
+            "qty": "2",
+            "amount": "500.00",
+        }
+        self.assertEqual(ground_items([item], text), [item])
+
     def test_ocr_split_price_fallback(self):
         text = (
             "Item Description Sell Price Discount Qty Free Total\n"
@@ -62,6 +150,7 @@ class InvoiceLineTests(unittest.TestCase):
             "price": "8.00", "qty": "100", "amount": "",
         }])
 
+    @patch.dict("os.environ", {"RYSERA_AI_BACKEND": "ollama"})
     @patch("src.invoice_line_ai.requests.Session")
     def test_local_model_response(self, session_class):
         session = session_class.return_value.__enter__.return_value
@@ -69,13 +158,16 @@ class InvoiceLineTests(unittest.TestCase):
         session.get.return_value.json.return_value = {"models": [{"name": "test:latest"}]}
         session.post.return_value.status_code = 200
         item = {"line_no": "", "product": "Capasitors", "price": "8.00", "qty": "100", "amount": ""}
+        data = {field: "" for field in INVOICE_FIELDS}
+        data["items"] = [item]
         session.post.return_value.json.return_value = {
-            "message": {"content": json.dumps({"items": [item]})}
+            "message": {"content": json.dumps(data)}
         }
         rows = extract_line_items("Capasitors", model="test")
         self.assertEqual(rows[0]["line_no"], "1")
         self.assertEqual(rows[0]["product"], "Capasitors")
 
+    @patch.dict("os.environ", {"RYSERA_AI_BACKEND": "ollama"})
     @patch("src.invoice_line_ai.requests.Session")
     def test_missing_model(self, session_class):
         session = session_class.return_value.__enter__.return_value
