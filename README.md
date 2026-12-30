@@ -75,3 +75,31 @@ Enable **Use local AI for line items** on the upload screen. The app connects
 to Ollama at `127.0.0.1:11434`. To use another installed model, set
 `RYSERA_INVOICE_MODEL` before starting Streamlit. Review the editable line
 items before saving, especially when OCR omits prices or totals.
+# Using llama.cpp instead of Ollama
+
+Download a Gemma GGUF with your `llama` CLI.
+
+```bash
+llama download -hf ggml-org/gemma-3-4b-it-GGUF:Q4_K_M --no-mmproj
+```
+
+Rysera starts the selected llama model when invoice extraction needs it.
+Choose the model under **Llama invoice model**. The app releases its server
+after 60 seconds of inactivity. Download the selected model first with
+`llama download`. The server uses port 8081.
+
+```bash
+llama download -hf ggml-org/gemma-4-E2B-GGUF:Q8_0 --no-mmproj
+```
+
+Then launch Rysera from the project directory.
+
+```bash
+source .venv/bin/activate
+python run_desktop.py
+```
+
+Keep **Use local AI for line items** enabled. Rysera sends OCR text to the
+local server. If it is unavailable, the built-in parser is used.
+Surya OCR uses the existing Surya backend and is separate from the invoice
+chat model selection.

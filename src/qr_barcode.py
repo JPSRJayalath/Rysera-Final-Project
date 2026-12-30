@@ -10,6 +10,15 @@ from dataclasses import dataclass
 from typing import Optional
 
 import cv2
+import re
+
+
+def barcode_candidate_from_text(text: str) -> str:
+    """Read a possible printed barcode from OCR for review."""
+    match = re.search(r"\*\s*(\d{8,14})\s*\*", text)
+    if not match:
+        match = re.search(r"(?m)^\s*(\d{8,14})\s*\(\s*[A-Za-z0-9]+\s*\)\s*$", text)
+    return match.group(1) if match else ""
 import numpy as np
 
 

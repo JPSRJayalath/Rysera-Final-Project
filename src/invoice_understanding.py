@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from decimal import Decimal, InvalidOperation
 from typing import Optional
 
 
@@ -17,7 +18,10 @@ def parse_invoice_document(text: str) -> dict:
     if not text:
         return _empty_result(text)
 
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    lines = [
+        re.sub(r"(?i)^ND\s*:", "NO:", ln.strip())
+        for ln in text.splitlines() if ln.strip()
+    ]
     joined = " ".join(lines)
 
     result = _empty_result(text)
@@ -100,7 +104,8 @@ def parse_invoice_document(text: str) -> dict:
             if _looks_like_address(ln):
                 address_lines.append(ln)
     if address_lines:
-        result["address"] = ", ".join(address_lines[:2])
+        explicit = [ln for ln in address_lines if re.match(r"(?i)^\s*(?:no\.?|number)\s*[:#]", ln)]
+        result["address"] = ", ".join((explicit or address_lines)[:2])
 
     # --- Unit / Operator ---
     m = re.search(r"(?i)unit\s*:?\s*(\S+)", joined)
@@ -121,6 +126,15 @@ def parse_invoice_document(text: str) -> dict:
     result["subtotal"] = _extract_money(joined, ["sub total", "subtotal", "sub-total"]) or "-"
     result["tax"] = _extract_money(joined, ["tax", "vat", "gst"]) or "-"
     result["total"] = _extract_money(joined, ["total", "grand total", "amount due", "balance due"]) or "-"
+    if len(result["line_items"]) == 1:
+        item = result["line_items"][0]
+        if not item["amount"] and result["subtotal"] != "-":
+            try:
+                subtotal = Decimal(result["subtotal"].replace(",", ""))
+                if Decimal(item["price"].replace(",", "")) * Decimal(item["qty"]) == subtotal:
+                    item["amount"] = result["subtotal"]
+            except InvalidOperation:
+                pass
 
     # Fallback total from last money-like value near bottom
     if result["total"] == "-":
@@ -296,6 +310,20 @@ def _parse_line_items_local(lines: list[str]) -> list[dict]:
             m_header = product_header_re.match(line)
             m_barcode = barcode_re.match(lines[i + 1])
             m_price = price_re.match(lines[i + 2]) or price_re2.match(lines[i + 2])
+            fused = re.fullmatch(
+                r"([\d,]+\.\d{2})\s*[Xx]\s*(\d)(\d+\.\d{2})",
+                lines[i + 2],
+            )
+            if m_header and m_barcode and fused:
+                items.append({
+                    "line_no": m_header.group(1),
+                    "product": re.sub(r"^\d{3,}\s+", "", m_header.group(2)).strip(),
+                    "price": fused.group(1),
+                    "qty": fused.group(2),
+                    "amount": "",
+                })
+                i += 3
+                continue
             if m_header and m_barcode and m_price:
                 line_no = m_header.group(1)
                 product = m_header.group(2).strip()

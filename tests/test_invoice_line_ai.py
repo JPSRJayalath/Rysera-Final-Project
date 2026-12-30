@@ -7,6 +7,19 @@ from src.invoice_understanding import parse_invoice_document
 
 
 class InvoiceLineTests(unittest.TestCase):
+    @patch.dict("os.environ", {"RYSERA_AI_BACKEND": "llama"})
+    @patch("src.invoice_line_ai.requests.Session")
+    def test_llama_server_response(self, session_class):
+        session = session_class.return_value.__enter__.return_value
+        session.post.return_value.status_code = 200
+        item = {"line_no": "1", "product": "Keyboard", "price": "2500", "qty": "1", "amount": "2500"}
+        session.post.return_value.json.return_value = {
+            "choices": [{"message": {"content": json.dumps({"items": [item]})}}]
+        }
+        self.assertEqual(extract_line_items("Keyboard")[0]["product"], "Keyboard")
+        session.get.assert_not_called()
+        self.assertEqual(session.post.call_args.args[0], "http://127.0.0.1:8080/v1/chat/completions")
+
     def test_warranty_invoice(self):
         text = (
             "Item Description Warranty Sell Price Qty Free Discount Unit Total\n"

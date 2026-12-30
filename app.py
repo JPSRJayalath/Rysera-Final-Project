@@ -53,6 +53,7 @@ from src.extract import (
 )
 from src.invoice_understanding import parse_invoice_document
 from src.invoice_line_ai import extract_line_items
+from src.llama_runtime import LLAMA_MODELS
 from src.validate import run_all_validations
 from src.datasets import dataset_manager, SUPPORTED_EXTENSIONS
 from src.status import get_all_status, summary
@@ -60,7 +61,7 @@ from src.training_jobs import TrainingJobs, available_datasets, RUNS
 from src.self_learning import (
     save_training_pair, get_training_count, train_self_learning, save_reviewed_block,
 )
-from src.qr_barcode import detect_qr_barcode
+from src.qr_barcode import barcode_candidate_from_text, detect_qr_barcode
 from src.auth import (
     authenticate,
     clear_session,
@@ -658,6 +659,15 @@ def _run_extraction(auto_enhance: bool) -> None:
                     )
             except Exception:
                 pass
+            if not st.session_state.extracted_fields.get("barcode"):
+                barcode_candidate = barcode_candidate_from_text(result.text)
+                if barcode_candidate:
+                    st.session_state.extracted_fields["barcode"] = barcode_candidate
+                    st.session_state.extracted_fields["notes"] = (
+                        st.session_state.extracted_fields.get("notes", "")
+                        + "\nBarcode number read from OCR text. Verify against the printed barcode."
+                    ).strip()
+                    st.session_state.original_fields = dict(st.session_state.extracted_fields)
 
             # --- Local document understanding for Invoices and Bills ---
             # All header fields (vendor, invoice number, date, PO, subtotal, total, notes)
@@ -668,7 +678,7 @@ def _run_extraction(auto_enhance: bool) -> None:
                     st.session_state.line_items = understood.get("line_items", [])
                     if st.session_state.get("use_local_line_ai", True):
                         try:
-                            ai_items = extract_line_items(result.text)
+                            ai_items = extract_line_items(result.text, st.session_state.get("llama_invoice_model"))
                             if ai_items and len(ai_items) >= len(st.session_state.line_items):
                                 st.session_state.line_items = ai_items
                                 st.session_state["line_ai_notice"] = "Line items extracted with local AI."
@@ -678,7 +688,7 @@ def _run_extraction(auto_enhance: bool) -> None:
                                 )
                             else:
                                 st.session_state["line_ai_notice"] = "Local AI found no items. Local parser results are shown."
-                        except (OSError, ValueError, KeyError, TypeError, requests.RequestException) as exc:
+                        except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError, requests.RequestException) as exc:
                             st.session_state["line_ai_notice"] = (
                                 f"Local AI unavailable or returned an invalid response ({exc}). "
                                 "Local parser results are shown."
@@ -758,8 +768,18 @@ def render_upload_tab() -> None:
             "Use local AI for line items",
             value=True,
             key="use_local_line_ai",
-            help="Requires Ollama and the configured local model. Falls back to the built-in parser if unavailable.",
+            help="Uses the configured local model server. Falls back to the built-in parser if unavailable.",
         )
+        if st.session_state.get("use_local_line_ai", True):
+            st.selectbox(
+                "Llama invoice model", LLAMA_MODELS,
+                key="llama_invoice_model",
+                format_func=lambda model: (
+                    "Gemma 4 E2B · Q8_0 (recommended)" if model == LLAMA_MODELS[0]
+                    else "Gemma 3 4B · Q4_K_M"
+                ),
+                help="Loads the selected cached model when extraction needs it.",
+            )
     st.checkbox(
         "Handwriting mode", key="handwriting_mode",
         help="Preserves faint strokes with gentle contrast enhancement. Surya handwriting accuracy varies.",
