@@ -19,7 +19,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, nargs="+", default=[Path("data/self_learning/blocks")])
     parser.add_argument("--output", type=Path, default=None,
-                        help="New output directory (default: a timestamped directory under data/models)")
+                        help="New output directory (default: a timestamped directory under models/surya-runs)")
     parser.add_argument("--init-adapter", type=Path, default=None,
                         help="Initialize LoRA weights from an existing adapter for further training")
     parser.add_argument("--base-model", default=BASE_MODEL)
@@ -36,7 +36,9 @@ def main():
     parser.add_argument("--dtype", choices=["auto", "float32", "float16", "bfloat16"], default="auto")
     args = parser.parse_args()
     if args.output is None:
-        args.output = Path("data/models") / ("surya_run_" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
+        args.output = Path(__file__).resolve().parents[1] / "models" / "surya-runs" / (
+            "surya_run_" + datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        )
     if (args.output / "adapter_model.safetensors").exists() and not args.resume:
         parser.error("Output already contains an adapter. Choose a new --output directory.")
     if args.init_adapter and args.resume:

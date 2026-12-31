@@ -45,7 +45,7 @@ class TrainingJobs:
                 choices = available_datasets()
                 if not datasets or any(d not in choices for d in datasets):
                     raise ValueError("Select at least one available dataset.")
-                self.output = ROOT / "data" / "models" / ("surya_run_" + run_id)
+                self.output = ROOT / "models" / "surya-runs" / ("surya_run_" + run_id)
                 command = [sys.executable, "-u", "scripts/finetune_surya.py", "--data",
                            *[str(choices[d]) for d in datasets], "--epochs", str(float(epochs)),
                            "--gradient-checkpointing", "--max-image-side", "512",

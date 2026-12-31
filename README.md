@@ -10,15 +10,15 @@ python -m pip install -r requirements.txt
 python run_desktop.py
 ```
 
-On launch, Rysera checks the local cache and downloads missing model files
+On launch, Rysera checks the project models folder and downloads missing files
 in parallel. This includes the Surya OCR model and vision projector, the
 Surya training checkpoint, and the Qwen3 4B Instruct and two Gemma invoice
 models. The first setup needs internet access and several GB of free space.
 Progress and failures appear in the launch terminal. Failed downloads are
 retried on the next launch.
 
-The invoice selector also discovers instruction GGUF files in the Hugging
-Face cache. Qwen3 is selected by default. Install a compatible llama.cpp
+The invoice selector also discovers GGUF files in the project models folder.
+Qwen3 is selected by default. Install a compatible llama.cpp
 including `llama` and `llama-server` for local inference on macOS or CPU.
 For training, install `requirements-finetune.txt` as well.
 
@@ -63,74 +63,69 @@ See [SURYA_TRAINING.md](SURYA_TRAINING.md) for prepared data, training commands,
 
 Open **Training** in the navigation. Prepare Suchinthana if its source folder exists, select the prepared datasets, choose the number of epochs, and press **Start training**.
 
-The output panel shows training progress. Logs are saved in `data/training_runs/` and each completed adapter gets its own directory under `data/models/`.
+The output panel shows training progress. Logs are saved in `data/training_runs/`
+and each new adapter gets its own directory under `models/surya-runs/`.
 
 To use a completed adapter, set `RYSERA_SURYA_ADAPTER` to its directory before starting the app. See [SURYA_TRAINING.md](SURYA_TRAINING.md) for details.
 
 ## Self-Learning
 
 When users correct extracted invoice fields in the Review page, the image + original OCR output + corrected fields are automatically saved as training pairs in `data/self_learning/`. Use the Admin Panel → Model Training to fine-tune Surya on your collected corrections.
-# Local AI for invoice line items
+# Local models
 
-The upload screen can use a local Ollama model to interpret invoice and bill
-line items. Surya still performs OCR. The built-in parser is used if the local
-model is unavailable or returns no items.
+On launch Rysera prepares the project folder:
 
-Install [Ollama](https://ollama.com/download) for your platform (Windows, macOS, or Linux), start its local service,
-and download the default model once.
+~~~text
+models/
+  qwen3/model.gguf
+  gemma4/model.gguf
+  gemma3/model.gguf
+  surya-ocr/surya-2.5.gguf
+  surya-ocr/surya-2.5-mmproj.gguf
+  surya-training/
+~~~
 
-```bash
-ollama pull qwen3:8b
-```
+The training folder contains the Transformers checkpoint files. Rysera copies
+known models from the Hugging Face cache when available and downloads missing
+files into the project folder. Existing project files are reused. Model files
+are excluded from Git.
 
-Enable **Use local AI for line items** on the upload screen. The app connects
-to Ollama at `127.0.0.1:11434`. To use another installed model, set
-`RYSERA_INVOICE_MODEL` before starting Streamlit. Review the editable line
-items before saving, especially when OCR omits prices or totals.
-# Using llama.cpp instead of Ollama
+The invoice selector discovers additional single-file GGUF models placed in
+the models directory. Keep Surya and vision projector files in their designated
+folders. Restart Rysera after adding a model. Qwen3 is selected by default.
 
-Install [llama.cpp](https://github.com/ggerganov/llama.cpp/releases) for your platform (Windows, macOS, or Linux), then download a Gemma GGUF with your `llama` CLI.
+Install llama.cpp with llama and llama-server on your PATH for local inference.
+Install requirements-finetune.txt for Surya training. First setup needs internet
+access and several GB of free disk space.
 
-```bash
-llama download -hf ggml-org/gemma-3-4b-it-GGUF:Q4_K_M --no-mmproj
-```
+## Find existing model files
 
-Rysera starts the selected llama model when invoice extraction needs it.
-Choose the model under **Llama invoice model**. After the AI request for an
-invoice completes (including all pages' OCR text), Rysera stops the server
-immediately so the model process releases its memory. Download the selected model with
-`llama download`. Rysera chooses an available local port for the server.
-The default selection is **Qwen3 4B Instruct · UD-Q4_K_XL**, chosen for
-instruction-following and structured text extraction. Gemma 4 E2B and Gemma 3
-4B are also available in the model list. Download the selected model before
-first use.
+From the project directory, list project model files:
 
-```bash
-llama download -hf ggml-org/gemma-4-E2B-GGUF:Q8_0 --no-mmproj
-```
+~~~bash
+find ./models -type f -print
+~~~
 
-For Qwen3 4B Instruct, download its matching quantization before selecting it:
+On macOS, the usual Hugging Face cache is:
 
-```bash
-llama download -hf unsloth/Qwen3-4B-Instruct-2507-GGUF:UD-Q4_K_XL --no-mmproj
-```
+~~~text
+/Users/samithu/.cache/huggingface/hub
+~~~
 
-The app starts llama in offline mode. If startup fails, the line item notice
-shows the server's error output. Check that the selected model is cached and
-that your installed llama version supports its architecture.
+List cached GGUF files with:
 
-Bill totals are read from labeled OCR summary fields. If no reliable total
-label is found, the field is left blank for review. Saving line items does
-not replace the bill total with the item sum, which may exclude tax or discounts.
+~~~bash
+find "$HOME/.cache/huggingface/hub" -name '*.gguf' -print
+~~~
 
-Then launch Rysera from the project directory.
+The launch terminal prints the project path for each prepared model. A custom
+HF_HOME or HF_HUB_CACHE setting can change the cache location. The Python
+package exposes the configured cache path:
 
-```bash
-source .venv/bin/activate
-python run_desktop.py
-```
+~~~bash
+python -c 'from huggingface_hub.constants import HF_HUB_CACHE; print(HF_HUB_CACHE)'
+~~~
 
-Keep **Use local AI for line items** enabled. Rysera sends OCR text to the
-local server. If it is unavailable, the built-in parser is used.
-Surya OCR uses the existing Surya backend and is separate from the invoice
-chat model selection.
+Enable Use local AI for line items to run the selected invoice model. Rysera
+starts llama with the project file path and stops it after extraction. Bill
+totals are read from OCR summary fields. Review the extracted values before saving.

@@ -20,7 +20,7 @@ Surya also needs an inference backend. Follow the [Surya setup instructions](htt
 - `data/self_learning/all_invoices/` contains prepared invoice crops.
 - `data/self_learning/prepared_all/` contains Tamil and receipt crops.
 - `data/raw/`, `data/ground_truth/` and `data/models/hf_datasets/` contain original datasets. Keep them to regenerate crops.
-- `data/models/surya_adapter/` contains the trained adapter if training has completed.
+- `models/surya-runs/` contains trained adapters. Older runs may also remain under `data/models/`.
 
 ## Train using prepared data
 
@@ -59,7 +59,7 @@ To continue from the existing adapter, add `--init-adapter` and choose a new out
 python scripts/finetune_surya.py --data data/self_learning/sinhala_suchinthana data/self_learning/blocks --init-adapter data/models/surya_adapter --output data/models/surya_sinhala_v2 --epochs 2 --gradient-checkpointing
 ```
 
-Training can take a long time on a Mac. The script uses MPS when available, CUDA when available, or CPU. Without `--output`, a timestamped directory is created under `data/models/`. App runs save there too, with logs in `data/training_runs/`. To resume an interrupted Trainer run, use `--resume data/models/RUN/checkpoint-N --output data/models/RUN` with the same data and training settings. Use a checkpoint that actually exists.
+Training can take a long time on a Mac. The script uses MPS when available, CUDA when available, or CPU. Without `--output`, a timestamped directory is created under `models/surya-runs/`. App runs save there too, with logs in `data/training_runs/`. To resume an interrupted Trainer run, use `--resume models/surya-runs/RUN/checkpoint-N --output models/surya-runs/RUN` with the same data and training settings. Use a checkpoint that actually exists.
 
 The trainer reads JSON metadata alongside images. Each record needs `image`, `text`, `document_id` and `reviewed: true`. Optional `split` values are `train`, `validation` and `test`. Source groups are kept out of training when held out for evaluation. Raw images, CSV and Parquet files alone are not training records.
 

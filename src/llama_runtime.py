@@ -78,14 +78,18 @@ def llama_server(model):
         if _process is not None and (_model != model or _process.poll() is not None):
             _stop()
         if _process is None:
+            if model not in MODEL_PATHS or not MODEL_PATHS[model].is_file():
+                raise RuntimeError(
+                    f"Model files are missing for {model}. Restart Rysera to download them "
+                    "into the project models directory."
+                )
             port = _available_port()
             _base_url = f"http://127.0.0.1:{port}"
             print(f"[Rysera AI] Starting llama with {model} on port {port}", flush=True)
             started = time.monotonic()
             _output = tempfile.TemporaryFile(mode="w+b")
             try:
-                model_args = (["--model", str(MODEL_PATHS[model])] if model in MODEL_PATHS
-                              else ["-hf", model])
+                model_args = ["--model", str(MODEL_PATHS[model])]
                 _process = subprocess.Popen(
                     ["llama", "serve", *model_args, "--no-mmproj",
                      "--offline", "--ctx-size", str(MODEL_CONTEXT[model]),

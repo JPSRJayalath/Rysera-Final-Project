@@ -1,4 +1,4 @@
-"""Discover invoice models in the local Hugging Face cache."""
+"""Discover invoice models in the project models directory."""
 from __future__ import annotations
 
 import re
@@ -10,6 +10,8 @@ INVOICE_MODELS = (
     ("ggml-org/gemma-3-4b-it-GGUF:Q4_K_M", "Gemma 3 4B · Q4_K_M"),
 )
 DEFAULT_INVOICE_MODEL = INVOICE_MODELS[0][0]
+MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
+INVOICE_DIRS = dict(zip((key for key, _ in INVOICE_MODELS), ("qwen3", "gemma4", "gemma3")))
 
 
 def gguf_quantization(filename):
@@ -17,7 +19,7 @@ def gguf_quantization(filename):
     return match.group(1).upper().replace("UD_", "UD-") if match else None
 
 
-def discover_invoice_models():
+def discover_cached_invoice_models():
     """Return labels and local paths for cached instruction GGUFs."""
     labels = dict(INVOICE_MODELS)
     paths = {}
@@ -50,4 +52,32 @@ def discover_invoice_models():
                         continue
                     labels[key] = repo.repo_id + " · " + quant
                 paths.setdefault(key, Path(file.file_path))
+    return labels, paths
+
+
+def discover_invoice_models():
+    """List project GGUF files, retaining the configured names for known models."""
+    labels = dict(INVOICE_MODELS)
+    paths = {}
+    if not MODELS_DIR.is_dir():
+        return labels, paths
+    for model, folder in INVOICE_DIRS.items():
+        path = MODELS_DIR / folder / "model.gguf"
+        if not path.is_file():
+            candidates = sorted((MODELS_DIR / folder).glob("*.gguf"))
+            candidates = [p for p in candidates if "mmproj" not in p.name.lower()]
+            if len(candidates) == 1:
+                path = candidates[0]
+        if path.is_file():
+            paths[model] = path
+    for path in sorted(MODELS_DIR.rglob("*.gguf")):
+        relative = path.relative_to(MODELS_DIR)
+        if (relative.parts[0] in {"surya-ocr", "surya-training", *INVOICE_DIRS.values()}
+                or any(part.startswith(".") for part in relative.parts)
+                or "mmproj" in path.name.lower()
+                or re.search(r"-\d{5}-of-\d{5}\.gguf$", path.name, re.I)):
+            continue
+        key = "local:" + relative.as_posix()
+        labels[key] = relative.as_posix()
+        paths[key] = path
     return labels, paths

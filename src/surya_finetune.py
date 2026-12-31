@@ -3,8 +3,12 @@ from __future__ import annotations
 
 from html import escape
 import os
+from pathlib import Path
 
-BASE_MODEL = os.environ.get("RYSERA_SURYA_BASE_MODEL", "datalab-to/surya-ocr-2.5")
+LOCAL_BASE = Path(__file__).resolve().parents[1] / "models" / "surya-training"
+BASE_MODEL = os.environ.get("RYSERA_SURYA_BASE_MODEL") or (
+    str(LOCAL_BASE) if (LOCAL_BASE / "config.json").is_file() else "datalab-to/surya-ocr-2.5"
+)
 BLOCK_PROMPT = "OCR this block image to HTML."
 
 
@@ -41,7 +45,10 @@ class LocalBlockAdapter:
         self.device = "cuda" if torch.cuda.is_available() else (
             "mps" if torch.backends.mps.is_available() else "cpu"
         )
-        self.base_model = self.base_model or PeftConfig.from_pretrained(self.adapter_path).base_model_name_or_path
+        self.base_model = self.base_model or (
+            BASE_MODEL if (LOCAL_BASE / "config.json").is_file()
+            else PeftConfig.from_pretrained(self.adapter_path).base_model_name_or_path
+        )
         self.processor = AutoProcessor.from_pretrained(self.base_model)
         base = AutoModelForImageTextToText.from_pretrained(self.base_model)
         self.model = PeftModel.from_pretrained(base, self.adapter_path).to(self.device).eval()

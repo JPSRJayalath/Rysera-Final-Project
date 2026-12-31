@@ -163,7 +163,7 @@ class TrainingManager:
         """Run the same fine-tuning script used by the main training page."""
         job = self.jobs[job_id]
         try:
-            output = DATA_DIR / "models" / ("surya_" + job.id)
+            output = PROJECT_ROOT / "models" / "surya-runs" / ("surya_" + job.id)
             RUNS.mkdir(parents=True, exist_ok=True)
             log_path = RUNS / (job.id + ".log")
             command = [sys.executable, "-u", str(PROJECT_ROOT / "scripts/finetune_surya.py"),
