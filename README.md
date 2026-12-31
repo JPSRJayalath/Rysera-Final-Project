@@ -10,6 +10,18 @@ python -m pip install -r requirements.txt
 python run_desktop.py
 ```
 
+On launch, Rysera checks the local cache and downloads missing model files
+in parallel. This includes the Surya OCR model and vision projector, the
+Surya training checkpoint, and the Qwen3 4B Instruct and two Gemma invoice
+models. The first setup needs internet access and several GB of free space.
+Progress and failures appear in the launch terminal. Failed downloads are
+retried on the next launch.
+
+The invoice selector also discovers instruction GGUF files in the Hugging
+Face cache. Qwen3 is selected by default. Install a compatible llama.cpp
+including `llama` and `llama-server` for local inference on macOS or CPU.
+For training, install `requirements-finetune.txt` as well.
+
 Admin Panel training output is shown live in **Model Training** and in the
 terminal used to launch the app. It is also saved to `streamlit_desktop.log`
 and the individual training logs under `data/training_runs/`.

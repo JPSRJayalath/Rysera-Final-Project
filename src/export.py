@@ -22,15 +22,25 @@ def sessions_to_dataframe(sessions: list[dict[str, Any]]) -> pd.DataFrame:
         base = {
             "session_id": s["session_id"],
             "filename": s["filename"],
+            "source_db": s.get("source_db", ""),
             "status": s["status"],
             "created_at": s["created_at"],
             "updated_at": s["updated_at"],
         }
         for f in s.get("fields", []):
             row = dict(base)
-            row[f["field_name"]] = f["field_value"]
-            row[f"{f['field_name']}_confidence"] = f["confidence"]
-            row[f"{f['field_name']}_corrected"] = f["is_corrected"]
+            row[f["name"]] = f["value"]
+            row[f"{f['name']}_confidence"] = f["confidence"]
+            row[f"{f['name']}_corrected"] = f["is_corrected"]
+            rows.append(row)
+        # Also include line items as separate rows
+        for item in s.get("line_items", []):
+            row = dict(base)
+            row["line_no"] = item.get("line_no", "")
+            row["product"] = item.get("product", "")
+            row["price"] = item.get("price", "")
+            row["qty"] = item.get("qty", "")
+            row["amount"] = item.get("amount", "")
             rows.append(row)
     if not rows:
         return pd.DataFrame()

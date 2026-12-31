@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from html import escape
+import os
 
-BASE_MODEL = "datalab-to/surya-ocr-2.5"
+BASE_MODEL = os.environ.get("RYSERA_SURYA_BASE_MODEL", "datalab-to/surya-ocr-2.5")
 BLOCK_PROMPT = "OCR this block image to HTML."
 
 

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TextIO
 
 from src.auth import clear_session
+from src.model_setup import prepare_models
 
 try:
     import webview  # type: ignore
@@ -172,6 +173,8 @@ def main() -> None:
     clear_session()
     atexit.register(clear_session)
     configure_macos_camera_access()
+    prepare_models()
+    os.environ["RYSERA_MODELS_PREPARED"] = "1"
 
     port = find_free_port()
     url = f"http://127.0.0.1:{port}"

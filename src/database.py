@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "auditor.db"
+DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "invoce.db"
 
 
 def get_connection(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
@@ -31,7 +31,8 @@ def init_db(db_path: str | Path = DEFAULT_DB_PATH) -> None:
                 file_path TEXT,
                 status TEXT DEFAULT 'Pending',
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                is_cached INTEGER DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS fields (
@@ -80,6 +81,11 @@ def init_db(db_path: str | Path = DEFAULT_DB_PATH) -> None:
             CREATE INDEX IF NOT EXISTS idx_line_items_session ON line_items(session_id);
             """
         )
+        # Migration: add is_cached column for existing databases
+        try:
+            conn.execute("ALTER TABLE sessions ADD COLUMN is_cached INTEGER DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass  # Column already exists
         conn.commit()
     finally:
         conn.close()
@@ -90,14 +96,15 @@ def create_session(
     filename: str,
     file_path: str,
     db_path: str | Path = DEFAULT_DB_PATH,
+    is_cached: int = 0,
 ) -> None:
     conn = get_connection(db_path)
     try:
         now = datetime.now(timezone.utc).isoformat()
         conn.execute(
-            "INSERT INTO sessions (session_id, filename, file_path, status, created_at, updated_at) "
-            "VALUES (?, ?, ?, 'Pending', ?, ?)",
-            (session_id, filename, file_path, now, now),
+            "INSERT INTO sessions (session_id, filename, file_path, status, created_at, updated_at, is_cached) "
+            "VALUES (?, ?, ?, 'Pending', ?, ?, ?)",
+            (session_id, filename, file_path, now, now, is_cached),
         )
         conn.commit()
     finally:
@@ -150,6 +157,7 @@ def get_session(session_id: str, db_path: str | Path = DEFAULT_DB_PATH) -> Optio
             "status": row["status"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
+            "is_cached": bool(row["is_cached"]),
             "fields": [
                 {
                     "name": f["field_name"],
@@ -234,6 +242,7 @@ def list_sessions(
                 "status": r["status"],
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
+                "is_cached": bool(r["is_cached"]),
             }
             for r in rows
         ]

@@ -9,23 +9,17 @@ import time
 from contextlib import contextmanager
 
 import requests
+from src.model_catalog import DEFAULT_INVOICE_MODEL, discover_invoice_models
 
-LLAMA_MODELS = (
-    "ggml-org/gemma-4-E2B-GGUF:Q8_0",
-    "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M",
-    "unsloth/Qwen3-4B-Instruct-2507-GGUF:UD-Q4_K_XL",
-)
-DEFAULT_LLAMA_MODEL = "unsloth/Qwen3-4B-Instruct-2507-GGUF:UD-Q4_K_XL"
-MODEL_CONTEXT = {
-    LLAMA_MODELS[0]: 16384,
-    LLAMA_MODELS[1]: 8192,
-    LLAMA_MODELS[2]: 8192,
+MODEL_LABELS, MODEL_PATHS = discover_invoice_models()
+LLAMA_MODELS = tuple(MODEL_LABELS)
+MODEL_LABELS = {
+    model: label + (" · download pending" if model not in MODEL_PATHS else "")
+    for model, label in MODEL_LABELS.items()
 }
-MODEL_LABELS = dict(zip(LLAMA_MODELS, (
-    "Gemma 4 E2B · Q8_0",
-    "Gemma 3 4B · Q4_K_M",
-    "Qwen3 4B Instruct · UD-Q4_K_XL (recommended)",
-)))
+DEFAULT_LLAMA_MODEL = DEFAULT_INVOICE_MODEL
+MODEL_CONTEXT = {model: 8192 for model in LLAMA_MODELS}
+MODEL_CONTEXT["ggml-org/gemma-4-E2B-GGUF:Q8_0"] = 16384
 BASE_URL = "http://127.0.0.1:8081"
 _lock = threading.RLock()
 _process = None
@@ -90,8 +84,10 @@ def llama_server(model):
             started = time.monotonic()
             _output = tempfile.TemporaryFile(mode="w+b")
             try:
+                model_args = (["--model", str(MODEL_PATHS[model])] if model in MODEL_PATHS
+                              else ["-hf", model])
                 _process = subprocess.Popen(
-                    ["llama", "serve", "-hf", model, "--no-mmproj",
+                    ["llama", "serve", *model_args, "--no-mmproj",
                      "--offline", "--ctx-size", str(MODEL_CONTEXT[model]),
                      "--parallel", "1", "--host", "127.0.0.1", "--port", str(port)],
                     stdin=subprocess.DEVNULL, stdout=_output, stderr=subprocess.STDOUT,

@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import base64
 import json
+import os
 import time
 import uuid
 from collections import Counter
@@ -19,6 +20,18 @@ import cv2
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
+
+# Also prepare models when starting directly with Streamlit.
+if os.environ.get("RYSERA_MODELS_PREPARED") != "1":
+    from src.model_setup import prepare_models
+
+    @st.cache_resource
+    def prepare_local_models():
+        prepare_models()
+        return True
+
+    with st.spinner("Checking and downloading local models. First setup can take a while..."):
+        prepare_local_models()
 
 # Local modules
 from src.capture import (
@@ -36,6 +49,7 @@ from src.database import (
     count_sessions,
     create_session,
     delete_session,
+    get_line_items,
     get_session,
     init_db,
     list_sessions,
@@ -120,7 +134,6 @@ DB_FILES = {
     "Forms": DATA_DIR / "forms.db",
     "Scans": DATA_DIR / "scans.db",
     "Bills": DATA_DIR / "bills.db",
-    "Legacy archive": DATA_DIR / "auditor.db",
 }
 for path in DB_FILES.values():
     init_db(path)
@@ -183,18 +196,20 @@ def reset_extraction_state() -> None:
         st.session_state.pop(key, None)
 
 
-def save_current_extraction() -> str:
+def save_current_extraction(auto_saved: bool = False) -> str:
     """Persist the currently extracted/corrected fields to SQLite.
 
     Reviewed training examples can be saved separately in the review panel.
     """
     session_id = st.session_state.current_session_id or new_session_id()
+    is_cached = 1 if auto_saved else 0
     if get_session(session_id, db_path=current_db()) is None:
         create_session(
             session_id=session_id,
             filename=st.session_state.get("ocr_filename") or st.session_state.filename or "unknown",
             file_path=st.session_state.get("ocr_file_path") or st.session_state.file_path or "",
             db_path=current_db(),
+            is_cached=is_cached,
         )
     save_fields(
         session_id=session_id,
@@ -761,7 +776,7 @@ def _run_extraction(auto_enhance: bool) -> None:
         st.session_state.extracted_fields,
         existing_invoice_numbers=existing_numbers,
     )
-    sid = save_current_extraction()
+    sid = save_current_extraction(auto_saved=True)
     # Save line items for Invoices/Bills
     doc_type = st.session_state.get("ocr_document_type", "")
     if doc_type in ("Invoices", "Bills"):
@@ -1428,7 +1443,8 @@ def render_database_tab() -> None:
         return
 
     for s in sessions:
-        with st.expander(f"{s['session_id']} — {s['filename']} ({s['status']})", expanded=False):
+        cached_tag = " (cached)" if s.get("is_cached") else ""
+        with st.expander(f"{s['session_id']} — {s['filename']} ({s['status']}){cached_tag}", expanded=False):
             st.write(f"**Created:** {s['created_at']}  |  **Updated:** {s['updated_at']}")
             detail = get_session(s["session_id"], db_path=archive_db)
             if detail:
@@ -1456,34 +1472,112 @@ def render_database_tab() -> None:
 
 def render_export_tab() -> None:
     st.subheader("Export documents")
-    collection = button_selector(
-        "Export from",
-        list(DB_FILES),
-        "export_collection",
-        default=next(iter(DB_FILES), None),
+
+    export_mode = button_selector(
+        "Export mode",
+        ["All databases (Invoices, Forms, Scans, Bills)", "Select one database"],
+        "export_mode",
+        columns=2,
+        default="All databases (Invoices, Forms, Scans, Bills)",
     )
-    if collection is None:
-        st.info("No archives are available to export.")
-        return
-    sessions = list_sessions(db_path=DB_FILES[collection], limit=10000)
-    if not sessions:
+
+    all_sessions: list[dict] = []
+
+    if export_mode == "All databases (Invoices, Forms, Scans, Bills)":
+        for db_name, db_path in DB_FILES.items():
+            sessions = list_sessions(db_path=db_path, limit=10000)
+            for s in sessions:
+                full = get_session(s["session_id"], db_path=db_path)
+                if full:
+                    full["source_db"] = db_name
+                    items = get_line_items(s["session_id"], db_path=db_path)
+                    if items:
+                        full["line_items"] = items
+                    all_sessions.append(full)
+    else:
+        collection = button_selector(
+            "Export from",
+            list(DB_FILES),
+            "export_collection",
+            default=next(iter(DB_FILES), None),
+        )
+        if collection is None:
+            st.info("No archives are available to export.")
+            return
+        sessions = list_sessions(db_path=DB_FILES[collection], limit=10000)
+        if not sessions:
+            st.info("No sessions to export.")
+            return
+
+        st.write(f"{len(sessions)} session(s) available in {collection}.")
+
+        # Select All / Select None
+        sel_col1, sel_col2 = st.columns(2)
+        with sel_col1:
+            if st.button("☑ Select All", key="export_select_all", width="stretch"):
+                for s in sessions:
+                    st.session_state[f"export_select_{s['session_id']}"] = True
+                st.rerun()
+        with sel_col2:
+            if st.button("☐ Select None", key="export_select_none", width="stretch"):
+                for s in sessions:
+                    st.session_state[f"export_select_{s['session_id']}"] = False
+                st.rerun()
+
+        st.caption("Select sessions to export:")
+
+        selected_ids: list[str] = []
+        for s in sessions:
+            selected = st.checkbox(
+                f"{s['session_id']} — {s['filename']} ({s['status']})",
+                key=f"export_select_{s['session_id']}",
+                value=st.session_state.get(f"export_select_{s['session_id']}", False),
+            )
+            if selected:
+                selected_ids.append(s["session_id"])
+
+        if not selected_ids:
+            st.info("Select at least one session to export.")
+            return
+
+        for sid in selected_ids:
+            full = get_session(sid, db_path=DB_FILES[collection])
+            if full:
+                full["source_db"] = collection
+                items = get_line_items(sid, db_path=DB_FILES[collection])
+                if items:
+                    full["line_items"] = items
+                all_sessions.append(full)
+
+    if not all_sessions:
         st.info("No sessions to export.")
         return
 
-    st.write(f"{len(sessions)} session(s) available for export.")
+    st.write(f"{len(all_sessions)} session(s) ready for export.")
+
+    st.divider()
+
+    from datetime import datetime
+
+    timestamp = datetime.now().strftime("%Y-%m-%d-%H-%M-%S")
+
+    if export_mode == "All databases (Invoices, Forms, Scans, Bills)":
+        base_name = "rysera-all-databases"
+    else:
+        base_name = collection.lower().replace(" ", "_")
 
     col1, col2, col3 = st.columns(3)
     with col1:
-        if st.button("⬇ Export CSV", width="stretch"):
-            path = to_csv(sessions)
+        if st.button("⬇ Export to CSV", width="stretch", type="primary"):
+            path = to_csv(all_sessions, filename=f"{base_name}-{timestamp}.csv")
             st.success(f"Exported to {path}")
     with col2:
-        if st.button("⬇ Export Excel (.xlsx)", width="stretch"):
-            path = to_excel(sessions)
+        if st.button("⬇ Export to Excel (.xlsx)", width="stretch"):
+            path = to_excel(all_sessions, filename=f"{base_name}-{timestamp}.xlsx")
             st.success(f"Exported to {path}")
     with col3:
-        if st.button("⬇ Export JSON", width="stretch"):
-            path = to_json(sessions)
+        if st.button("⬇ Export to JSON", width="stretch"):
+            path = to_json(all_sessions, filename=f"{base_name}-{timestamp}.json")
             st.success(f"Exported to {path}")
 
     st.divider()
